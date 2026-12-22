@@ -1,4 +1,4 @@
-status 0
+status 1
 ps2ld 2.3.7.513 @ ps2ld
 x.c(1) : warning: L0019:Symbol '_start' multiply defined.
 debug.c(3) : warning: ...First in 0.o

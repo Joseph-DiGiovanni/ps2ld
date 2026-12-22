@@ -1,3 +1,3 @@
-status 0
+status 1
 ps2ld 2.3.7.513 @ ps2ld
 x.c(1) : error: Bad patch type 0xa in file 0.o

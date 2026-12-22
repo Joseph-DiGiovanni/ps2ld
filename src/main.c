@@ -328,6 +328,8 @@ int main(int argc, char **argv)
     if (opt.map)
         map_write();
     output_write();
+    if (msg_errors)
+        return 1;
     if (verbose)
         printf("Linking complete\nMax allocated = 0x%08lx bytes\n", (unsigned long)memory_used);
     if (stats)

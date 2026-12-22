@@ -963,6 +963,8 @@ void output_write(void)
     }
     shoff = append(headers.p, headers.len, 4);
     write_elf_header(entry.v, shoff, n);
+    if (msg_errors)
+        return;
     fwrite(file.p, 1, file.len, output);
     finished = !fclose(output);
     output = NULL;
