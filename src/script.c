@@ -130,6 +130,7 @@ static struct stmt *provide(void)
     name = take_name();
     expect('=', "Missing =");
     s->provide = name;
+    s->is_provide = 1;
     s->expr = expr_parse();
     s->place = msg_place;
     expect(')', "Expecting )");
@@ -196,10 +197,17 @@ static void add_slot(struct outsec *o, const char *file, const char *section,
 {
     struct stmt *s = new_stmt(STMT_SLOT);
     struct slot *t = xcalloc(1, sizeof *t);
+    size_t i;
     t->out = o;
     t->file = file ? file_pattern(file) : NULL;
-    t->exclude = exclude;
+    t->exclude = xcalloc(nexclude + 1, sizeof *t->exclude);
+    for (i = 0; i < nexclude; i++)
+        t->exclude[i] = file_pattern(exclude[i]);
+    t->exclude_written = xcalloc(nexclude + 1, sizeof *t->exclude_written);
+    for (i = 0; i < nexclude; i++)
+        t->exclude_written[i] = exclude[i];
     t->nexclude = nexclude;
+    t->file_written = file;
     t->section = section;
     t->keep = keep;
     s->slot = t;
@@ -224,7 +232,7 @@ static void exclude_files(const char ***files, size_t *n)
     while (is_file_name() || lex_token == T_PATTERN) {
         const char *name = take_pattern();
         *files = grow(*files, *n, sizeof **files);
-        (*files)[(*n)++] = file_pattern(name);
+        (*files)[(*n)++] = name;
     }
     if (lex_token != ')')
         fatal(5, "Unexpected token");
@@ -384,7 +392,7 @@ static struct outsec *new_outsec(const char *name)
     return o;
 }
 
-static void memory_region(void)
+static const char *memory_region(void)
 {
     const struct region *r;
     lex_next();
@@ -395,6 +403,7 @@ static void memory_region(void)
     if (!r)
         fatal(0, "%s is not a recognised memory region", lex_text);
     lex_next();
+    return r->name;
 }
 
 /* What may follow the statements of an output section, in this order: its
@@ -404,7 +413,7 @@ static void memory_region(void)
 static void section_options(struct outsec *o, struct overlay *v, int in_overlay)
 {
     if (lex_token == '>' && !in_overlay)
-        memory_region();
+        *(o ? &o->region : &v->region) = memory_region();
     while (lex_token == ':') {
         struct phdr *p = NULL;
         lex_next();
@@ -430,8 +439,7 @@ static void section_options(struct outsec *o, struct overlay *v, int in_overlay)
         uint32_t fill;
         lex_next();
         fill = expr_parse_constant();
-        if (o)
-            o->fill = fill;
+        *(o ? &o->fill : &v->fill) = fill;
     }
     if (lex_token == ',')
         lex_next();
@@ -478,6 +486,7 @@ static void section_type(struct outsec *o)
             fatal(0, "ScriptError in section type");
         if (lex_token != ')') {
             o->noload = 1;
+            o->kind = lex_is("DSECT") ? "DEST" : lex_text;
             lex_next();
         }
         expect(')', "Missing )");
@@ -542,7 +551,7 @@ static struct item *load_symbols, **load_symbols_tail = &load_symbols;
 
 /* Add the symbol __load_WHICH_NAME of the overlay section O, where NAME is
    the section's name without its punctuation. */
-static void load_symbol(const struct outsec *o, const char *which)
+static void load_symbol(struct outsec *o, const char *which)
 {
     char *name = xasprintf("__load_%s_%s", which, o->name), *to = strchr(name + 7, '_') + 1;
     const char *from;
@@ -561,6 +570,8 @@ static void load_symbol(const struct outsec *o, const char *which)
     sym_assign(s->sym);
     s->expr = expr_load_address(o->name, !strcmp(which, "stop"));
     i->assign = s;
+    *(o->load_start ? &o->load_stop : &o->load_start) = s;
+    i->is_load_symbol = 1;
     *load_symbols_tail = i;
     load_symbols_tail = &i->next;
 }
@@ -574,8 +585,10 @@ static void overlay(void)
     if (lex_token != ':')
         v->addr_expr = expr_parse();
     expect(':', "Expected :");
-    if (lex_is("NOCROSSREFS"))
+    if (lex_is("NOCROSSREFS")) {
+        v->no_cross_refs = 1;
         lex_next();
+    }
     if (lex_is("AT"))
         at_operand(&v->at_expr, "Missing ) after AT operand)");
     expect('{', "Expected {");

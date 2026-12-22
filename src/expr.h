@@ -7,6 +7,7 @@
 #define EXPR_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 struct outsec;
 
@@ -34,5 +35,8 @@ struct expr *expr_binary(int op, struct expr *a, struct expr *b);
 /* Evaluate E where the location counter is DOT, in OUT or outside of the output
    sections.  Returns 0 if it depends on something that has no value. */
 int expr_eval(const struct expr *e, uint32_t dot, struct outsec *out, struct value *result);
+
+/* Write E to F as the log has it. */
+void expr_write(const struct expr *e, FILE *f);
 
 #endif

@@ -9,6 +9,7 @@
 
 #include "collect.h"
 #include "layout.h"
+#include "log.h"
 #include "map.h"
 #include "msg.h"
 #include "object.h"
@@ -66,7 +67,7 @@ enum action {
     ENTRY, UNDEFINED, GPSIZE, LIBRARY, LIBRARY_FILE, LIBRARY_PATH, PATH, DEFSYM, JUST_SYMBOLS,
     RETAIN, SECTION_ADDRESS,
     BANNER, NOT_SUPPORTED, FORMAT, FORCE_SECTION, RELOCATABLE, STRIP_ALL,
-    KEEP, STRIP_DATA,
+    KEEP, DEBUG_LOG, STRIP_DATA,
 };
 
 /* How an option takes its operand.  All options can be written with one or
@@ -162,7 +163,7 @@ static const struct option {
     {.name = "debug-heap", .action = IGNORE}, {.name = "debug-memory", .action = IGNORE},
     {.name = "trace-symbol", .form = VALUE, .action = IGNORE},
     {.name = "assert", .form = VALUE, .action = IGNORE},
-    {.name = "debug", .form = VALUE, .action = IGNORE},
+    {.name = "debug", .form = VALUE, .action = DEBUG_LOG},
     {.name = "EB", .action = NOT_IMPLEMENTED}, {.name = "Bdynamic", .action = NOT_IMPLEMENTED},
     {.name = "dy", .action = NOT_IMPLEMENTED}, {.name = "Bstatic", .action = NOT_IMPLEMENTED},
     {.name = "dn", .action = NOT_IMPLEMENTED}, {.name = "non_shared", .action = NOT_IMPLEMENTED},
@@ -285,6 +286,9 @@ static void apply(const struct option *o, const char *arg, const char *operand)
         break;
     case MAP:
         opt.map = operand;
+        break;
+    case DEBUG_LOG:
+        log_open(operand);
         break;
     case SCRIPT:
         read_script(operand);
@@ -427,6 +431,7 @@ static void read_response(const char *path)
             p++;
         *to = 0;
     }
+    log_arguments((int)n, args);
     place = msg_place;
     read_options((int)n, args);
     msg_place = (struct place){place.file, 1};
@@ -443,18 +448,28 @@ int main(int argc, char **argv)
         opt.output = DEFAULT_OUTPUT;
     input_read_all();
     input_search_archives();
+    log_step("All inputs scanned - About to run collect 2 stage");
     if (opt.collect)
         collect_tables();
+    log_step("Collect 2 finished - About allocate common");
     layout_place_own();
+    log_step("Common allocated - About to do coverage Analysis");
     if (opt.report_unused || opt.strip_unused)
         unused_find();
+    log_step("        Unused report finished");
+    log_step("        About to add providers");
+    log_step("Add providers finnished - About to layout sections");
     layout_run();
     unused_hide_commons();
+    log_statements();
+    log_step("Section layed out - About to write map");
     if (opt.map)
         map_write();
     if (opt.trace && input_symbols)
         printf("%s\n", opt.output);
+    log_step("        About to write outputs");
     output_write();
+    log_step("               Outputs written");
     if (msg_errors)
         return 1;
     if (verbose)

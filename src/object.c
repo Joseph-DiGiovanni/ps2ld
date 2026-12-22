@@ -15,6 +15,7 @@
 
 #include "elf.h"
 #include "layout.h"
+#include "log.h"
 #include "mdebug.h"
 #include "msg.h"
 #include "object.h"
@@ -1395,6 +1396,7 @@ void input_read_all(void)
             script_read(in.file->path, (char *)in.file->data);
         }
     }
+    log_step("Proccess command lines - About to scan all inputs");
     for (i = 0; i < ninputs; i++)
         if (inputs[i].kind == FILE_INPUT && inputs[i].object)
             add_object(inputs[i].object);

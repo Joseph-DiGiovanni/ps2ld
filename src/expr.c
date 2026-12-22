@@ -28,6 +28,7 @@ struct expr {
     uint32_t number;
     const char *name;
     struct expr *a, *b, *c;
+    const char *written;        /* how the log has it if that is not plain */
 };
 
 /* What the file headers take at the start of the output. */
@@ -94,6 +95,7 @@ static const struct function {
 static struct expr *function(const struct function *f)
 {
     struct expr *e = node(f->op, NULL, NULL);
+    e->written = f->name;
     lex_next();
     if (lex_token != '(')
         fatal(0, "Missing (");
@@ -157,7 +159,9 @@ static struct expr *primary(void)
                     return function(&functions[i]);
             if (lex_is("SIZEOF_HEADERS") || lex_is("sizeof_headers")) {
                 lex_next();
-                return expr_number(SIZEOF_HEADERS);
+                e = expr_number(SIZEOF_HEADERS);
+                e->written = "SIZEOF_HEADERS";
+                return e;
             }
             if (script_keyword(lex_text))
                 break;
@@ -207,6 +211,9 @@ static struct expr *binary(size_t level)
             for (i = 0; i < ARRAY_SIZE(levels) && !is_operator(i); i++)
                 ;
             op = i < ARRAY_SIZE(levels) ? lex_token : 0;
+            e = node(op, e, right);
+            e->number = (uint32_t)lex_token;
+            continue;
         }
         e = node(op, e, right);
     }
@@ -392,4 +399,75 @@ int expr_eval(const struct expr *e, uint32_t dot, struct outsec *out, struct val
     if (!expr_eval(e->b, dot, out, &y))
         return 0;
     return eval_binary(e->op, x, y, r);
+}
+
+static const char *operator_text(int op)
+{
+    static const struct { int op; const char *text; } two[] = {
+        {T_EQ, "=="}, {T_NE, "!="}, {T_ANDAND, "&&"}, {T_OROR, "||"}, {T_SHL, "<<"}, {T_SHR, ">>"},
+    };
+    static char one[2];
+    size_t i;
+    for (i = 0; i < ARRAY_SIZE(two); i++)
+        if (two[i].op == op)
+            return two[i].text;
+    one[0] = (char)op;
+    return one;
+}
+
+void expr_write(const struct expr *e, FILE *f)
+{
+    switch (e->op) {
+    case OP_NUMBER:
+        if (e->written)
+            fprintf(f, "%s ", e->written);
+        else
+            fprintf(f, e->number < 256 ? "%u " : "0x%x ", (unsigned)e->number);
+        break;
+    case OP_SYMBOL:
+        fprintf(f, "%s ", e->name);
+        break;
+    case OP_ADDR: case OP_LOADADDR: case OP_SIZEOF: case OP_DEFINED:
+        fprintf(f, "%s(%s) ", e->op == OP_LOADADDR ? "LOADADDR" : e->op == OP_SIZEOF ? "SIZEOF" :
+                e->written, e->name);
+        break;
+    case OP_ALIGN: case OP_NEXT: case OP_ABSOLUTE: case OP_ASSERT: case OP_MAX: case OP_MIN:
+        fprintf(f, "%s(", e->written);
+        expr_write(e->a, f);
+        if (e->b) {
+            fputs(", ", f);
+            expr_write(e->b, f);
+        }
+        fputs(") ", f);
+        break;
+    case 0:
+        /* A comparison that no operator follows. */
+        fprintf(f, "?%u? ", (unsigned)e->number);
+        break;
+    case '~':
+    case '!':
+        fprintf(f, "%c(", e->op);
+        expr_write(e->a, f);
+        fputs(") ", f);
+        break;
+    case '?':
+        fputc('(', f);
+        expr_write(e->a, f);
+        fputs("? ( ", f);
+        expr_write(e->b, f);
+        fputs(": ", f);
+        if (e->c)
+            expr_write(e->c, f);
+        fputs(")) ", f);
+        break;
+    default:
+        fputc('(', f);
+        expr_write(e->a, f);
+        if (e->op != '%')
+            fprintf(f, "%s ", operator_text(e->op));
+        if (e->b)
+            expr_write(e->b, f);
+        fputs(") ", f);
+        break;
+    }
 }

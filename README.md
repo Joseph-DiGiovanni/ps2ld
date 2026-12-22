@@ -31,7 +31,7 @@ installs `PREFIX/bin/ps2ld`.
   `-whole-archive`.
 - Layout: `-G`, `-Ttext`, `-Tdata`, `-Tbss`, `-d`, `-sort-common`.
 - Messages: `-warn-common`, `-warn-once`, `-t`, `-v`, `-V`, `-verbose`,
-  `-stats`, `-help`.
+  `-stats`, `-debug`, `-help`.
 - Unused code: `-strip-unused`, which leaves out functions that nothing
   refers to, and `-report-unused`, which lists them in `statcov.txt`.
 
@@ -48,7 +48,8 @@ map, list of unused functions, messages and exit status must equal those of
 
 ## Known differences
 
-- `-debug` is accepted, but no log is written.
+- The log of `-debug` lacks the list of source files, the statistics of the tables
+  and the traces of the evaluation, and its times vary.
 - A layout that never settles is an error, where the original does not end, and so is
   one that takes more than 4194304 passes.
 - Internal errors are described in words of this program, and the figures of

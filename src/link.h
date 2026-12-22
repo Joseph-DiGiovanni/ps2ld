@@ -240,6 +240,7 @@ struct slot {
     struct outsec *out;
     const char *file;           /* pattern, or NULL for any file */
     const char **exclude;       /* patterns of files left out */
+    const char *file_written, **exclude_written;    /* both as the script has them */
     size_t nexclude;
     const char *section;        /* pattern; NULL for the sections of the
                                    output section's name that no slot
@@ -259,6 +260,7 @@ struct stmt {
     /* An assignment.  A NULL symbol is the location counter. */
     struct symbol *sym;
     const char *provide;        /* the symbol of a PROVIDE, until it is wanted */
+    int is_provide;
     struct expr *expr;          /* the value assigned, or of the data */
     struct slot *slot;
     unsigned width;             /* of data, in bytes */
@@ -280,9 +282,11 @@ struct outsec {
     struct expr *addr_expr, *at_expr;
     struct place place;
     struct stmt *stmts, **tail;
+    struct stmt *load_start, *load_stop;    /* the symbols of its load address */
     struct slot rest;           /* for sections of its name */
     uint32_t fill;
     int noload;
+    const char *kind, *region;  /* the type and the memory region that the script says */
     int orphan;                 /* not from the script */
     const struct object *named_by;  /* the object an orphan has its name from, or NULL */
     int has_phdr;               /* its program header is given: */
@@ -315,6 +319,10 @@ struct overlay {
     int has_phdr;               /* the program header of what follows is given */
     struct phdr *phdr;
     uint32_t addr, lma, align, end;
+    /* Only for the log: */
+    int no_cross_refs;
+    const char *region;
+    uint32_t fill;
 };
 
 /* The script outside of output sections: assignments and output
@@ -324,6 +332,7 @@ struct item {
     struct stmt *assign;        /* or */
     struct outsec *out;
     struct overlay *begin, *end;    /* or the bounds of an overlay */
+    int is_load_symbol;         /* the assignment is that of the load address of a section */
 };
 extern struct item *items;
 

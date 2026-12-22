@@ -7,6 +7,7 @@
 
 #include "elf.h"
 #include "layout.h"
+#include "log.h"
 #include "msg.h"
 #include "object.h"
 #include "reloc.h"
@@ -90,6 +91,8 @@ static int find_target(const struct insec *s, size_t rel, struct target *t)
             (y->kind == SYM_UNDEFINED && y->bind == STB_WEAK) || opt.relocatable)
             return 1;
         if (!opt.warn_once)
+            log_undefined(t->name);
+        if (!opt.warn_once)
             error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s", t->name,
                      FILE_NAME(obj));
         else if (!y->reported)
@@ -108,6 +111,7 @@ static int find_target(const struct insec *s, size_t rel, struct target *t)
     shndx = get_le16(p + 14);
     is_section = (p[12] & 15) == STT_SECTION;
     if (!is_section && p[12] >> 4 != STB_LOCAL) {
+        log_undefined(object_string(obj, get_le32(p)));
         error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s",
                  object_string(obj, get_le32(p)), FILE_NAME(obj));
         return 0;
