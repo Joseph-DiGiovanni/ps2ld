@@ -89,6 +89,8 @@ static const struct option {
     {.name = "dp", .action = SET, .flag = &opt.force_common},
     {.name = "s", .action = SET, .flag = &opt.strip_all},
     {.name = "strip-all", .action = SET, .flag = &opt.strip_all},
+    {.name = "S", .action = SET, .flag = &opt.strip_debug},
+    {.name = "strip-debug", .action = SET, .flag = &opt.strip_debug},
     {.name = "x", .action = SET, .flag = &opt.discard_locals},
     {.name = "discard-all", .action = SET, .flag = &opt.discard_locals},
     {.name = "sort-common", .action = SET, .flag = &opt.sort_common},

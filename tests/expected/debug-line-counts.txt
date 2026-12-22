@@ -1,0 +1,4 @@
+status 0
+Command line : Warning : Symbol '_start' multiply defined
+Command line : Warning : Symbol 'unused' multiply defined
+Command line : Warning : Symbol 'used' multiply defined

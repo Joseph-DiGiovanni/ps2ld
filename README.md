@@ -25,7 +25,7 @@ installs `PREFIX/bin/ps2ld`.
 
 The main options are:
 
-- Output: `-o`, `-Map`, `-r`, `-Ur`, `-s`, `-x`,
+- Output: `-o`, `-Map`, `-r`, `-Ur`, `-s`, `-S`, `-x`,
   `-retain-symbols-file`.
 - Input: `-T`, `-L`, `-l`, `-Y`, `-R`, `-(` and `-)`, `-defsym`, `-e`, `-u`,
   `-whole-archive`.
@@ -45,7 +45,6 @@ map, messages and exit status must equal those of `tests/expected`.
 
 ## Known differences
 
-- `.mdebug` debugging information is left out of the output.
 - `-strip-unused` and `-report-unused` are not supported.
 - `-debug` is accepted, but no log is written.
 - With `-collect2` and several destructors the original may lose the names of the
@@ -58,6 +57,7 @@ map, messages and exit status must equal those of `tests/expected`.
 - Section contents that are too large to be in memory may be an error.
 - A `.reginfo` section of more than 24 bytes ends in zeros, where the original adds
   unrelated bytes.
+- What damaged debugging information refers to outside its section counts as zeros.
 - Sections that a damaged header places outside the file may have other bytes of it.
 - Damaged input on which the original crashes or uses memory that it has not written
   may be linked, be an error or give other contents.

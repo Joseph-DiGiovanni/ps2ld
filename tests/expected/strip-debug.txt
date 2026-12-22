@@ -1,0 +1,2 @@
+status 1
+ps2ld : Internal Error : The contents of a section are outside the output file

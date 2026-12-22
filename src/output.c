@@ -14,6 +14,7 @@
 
 #include "elf.h"
 #include "layout.h"
+#include "mdebug.h"
 #include "msg.h"
 #include "object.h"
 #include "output.h"
@@ -435,6 +436,9 @@ static void add_overlays(struct object *obj)
     }
 }
 
+/* Whether the output has symbolic debugging information. */
+static int with_mdebug;
+
 /* Write the sections of the objects, object by object, which shows where
    output sections overlap, and those of the linker. */
 static void write_sections(void)
@@ -460,6 +464,8 @@ static void write_sections(void)
         add_overlays(obj);
         for (k = 0; stabs_kept() && k < obj->nstabs; k++)
             merge_stabs(&obj->stabs[k]);
+        if (with_mdebug)
+            mdebug_merge(obj);
         /* The symbols that are read for relocations are not those of the output. */
         obj->symtab = before.symtab;
         obj->strtab = before.strtab;
@@ -818,8 +824,10 @@ void output_write(void)
 {
     uint32_t end, symtab_offset, strtab_offset, names_offset, shoff;
     unsigned nlocals = 0, n;
+    struct buf mdebug = {0};
     struct value entry = {0, NULL};
     size_t i;
+    with_mdebug = !opt.strip_all && !opt.strip_debug && mdebug_any();
     collect_outsecs();
     if (opt.relocatable) {
         end = EHDR_SIZE;
@@ -834,7 +842,7 @@ void output_write(void)
     if (!opt.strip_all && !opt.discard_locals)
         for (i = 0; i < nobjects; i++)
             object_reread_symbols(objects[i]);
-    n = nindexes + 1;
+    n = nindexes + with_mdebug + 1;
     if (layout_overlays)
         n += 2;
     if (end > MAX_FILE && !opt.no_keep_memory)
@@ -883,6 +891,12 @@ void output_write(void)
             section_header(xasprintf(".rel%s", outs[i]->name), SHT_REL, 0, 0, outs[i]->rel_offset,
                            outs[i]->nrel * REL_SIZE, opt.strip_all ? 0 : n + 1, outs[i]->index, 4,
                            REL_SIZE);
+    }
+    if (with_mdebug) {
+        uint32_t offset = align_up(file_end, 4);
+        mdebug_finish(&mdebug, offset);
+        append(mdebug.p, mdebug.len, 4);
+        section_header(".mdebug", SHT_MIPS_DEBUG, 0, 0, offset, (uint32_t)mdebug.len, 0, 0, 4, 1);
     }
     if (layout_overlays)
         overlay_headers();

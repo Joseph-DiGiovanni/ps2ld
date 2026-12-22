@@ -15,6 +15,7 @@
 
 #include "elf.h"
 #include "layout.h"
+#include "mdebug.h"
 #include "msg.h"
 #include "object.h"
 #include "script.h"
@@ -788,7 +789,19 @@ static void read_relocs(struct object *obj)
 /* Read the tables of OBJ once its sections have been placed. */
 static void read_tables(struct object *obj)
 {
+    unsigned i, n = obj->nsecs;
     read_symbol_tables(obj);
+    for (i = 0; i < n; i++) {
+        const unsigned char *s = obj->headers + i * SHDR_SIZE;
+        if (get_le32(s + 4) != SHT_MIPS_DEBUG)
+            continue;
+        obj->mdebug_index = i;
+        /* What it tells about symbols does not count without a table of them. */
+        if (opt.strip_all || opt.strip_debug || !obj->symtab_index)
+            continue;
+        obj->mdebug = object_read(obj, get_le32(s + 16), MDEBUG_HEADER_SIZE);
+        mdebug_read_externals(obj);
+    }
     read_relocs(obj);
 }
 

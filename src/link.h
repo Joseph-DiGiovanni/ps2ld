@@ -23,6 +23,7 @@ struct options {
     int whole_archive;          /* -whole-archive: the archives that follow */
     int relocatable;            /* -r */
     int strip_all;              /* -s */
+    int strip_debug;            /* -S */
     int discard_locals;         /* -x */
     int collect;                /* -collect2 */
     int any_object;             /* -no-warn-mismatch: of any kind and machine */
@@ -104,10 +105,16 @@ struct object {
     size_t strsize;
     struct symbol **globals;    /* by symbol index, NULL for local ones */
     unsigned *locals;           /* the indexes of those in a relocatable output */
+    unsigned char *gone;        /* which of those are left out, or NULL */
     struct insec **stabs;       /* its sections of stabs, whatever their type */
     size_t nstabs;
     struct insec **overlays;    /* its tables of the overlays, which are not among SECS */
     size_t noverlays;
+    const unsigned char *mdebug;    /* its symbolic header */
+    unsigned mdebug_index;          /* the section it is from */
+    const unsigned char *mdebug_all;    /* all of that, once it has been read */
+    const unsigned char *externals, *external_names;
+    uint32_t nexternals;
 };
 
 extern struct object **objects;
@@ -136,6 +143,9 @@ struct symbol {
     struct object *obj;         /* that defines it, or relocates with it first */
     unsigned owned;             /* the number of the relocation that made it that one */
     unsigned index;             /* in the output's symbol table */
+    unsigned entry;             /* its definition among the symbols of the object */
+    uint32_t debug_index, debug_file;   /* in the debugging information */
+    int debug_done;
 };
 
 /* The input sections one file pattern and section pattern of the script

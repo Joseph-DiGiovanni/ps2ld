@@ -158,6 +158,7 @@ static void define(struct symbol *s, struct object *obj, const unsigned char *p)
     s->value = get_le32(p + 4);
     s->size = get_le32(p + 8);
     s->obj = obj;
+    s->entry = (unsigned)((p - obj->symtab) / SYM_SIZE);
     s->sec = sec;
     s->kind = sec ? SYM_SECTION : SYM_ABSOLUTE;
 }
@@ -184,6 +185,7 @@ static void add_common(struct symbol *s, struct object *obj, const unsigned char
     s->type = p[12] & 15;
     s->other = p[13];
     s->obj = obj;
+    s->entry = (unsigned)((p - obj->symtab) / SYM_SIZE);
     s->small = small;
     s->size = size;
     s->align = align;

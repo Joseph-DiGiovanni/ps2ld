@@ -1,0 +1,599 @@
+/* The symbolic debugging information of .mdebug sections.
+
+   It is made of tables whose places in the file are in the symbolic header:
+   packed line numbers, procedures, local symbols, optimization entries,
+   auxiliary entries, local strings, external strings, file descriptors,
+   relative file descriptors and external symbols.  Every file descriptor
+   has a part of most tables.
+
+   Copyright (c) 2026 Joseph DiGiovanni
+   SPDX-License-Identifier: MIT */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "elf.h"
+#include "layout.h"
+#include "mdebug.h"
+#include "object.h"
+#include "sym.h"
+#include "util.h"
+
+#define MAGIC 0x7009
+/* The version of the information that assemblers write.  Any other, as in the
+   linker's own output, is left out. */
+#define ASSEMBLER_STAMP 0x20b
+
+/* The tables: the offsets of their count and their place in the header, and
+   the sizes of their entries. */
+struct table {
+    unsigned count, offset, size;
+};
+static const struct table
+    line_table = {8, 12, 1}, pdr_table = {24, 28, 52}, sym_table = {32, 36, 12},
+    opt_table = {40, 44, 12}, aux_table = {48, 52, 4}, ss_table = {56, 60, 1},
+    ssext_table = {64, 68, 1}, fdr_table = {72, 76, 72}, rfd_table = {80, 84, 4},
+    ext_table = {88, 92, 16};
+
+/* Offsets in a file descriptor. */
+enum {
+    FDR_ADR = 0, FDR_RSS = 4, FDR_ISS_BASE = 8, FDR_CB_SS = 12, FDR_ISYM_BASE = 16,
+    FDR_CSYM = 20, FDR_ILINE_BASE = 24, FDR_CLINE = 28, FDR_IOPT_BASE = 32, FDR_COPT = 36,
+    FDR_IPD_FIRST = 40, FDR_CPD = 42, FDR_IAUX_BASE = 44, FDR_CAUX = 48, FDR_RFD_BASE = 52,
+    FDR_CRFD = 56, FDR_BITS = 60, FDR_CB_LINE_OFFSET = 64, FDR_CB_LINE = 68
+};
+
+/* Symbol types and storage classes. */
+enum { ST_NIL = 0, ST_GLOBAL = 1, ST_STATIC = 2, ST_LABEL = 5, ST_PROC = 6, ST_END = 8, ST_STATIC_PROC = 14 };
+#define ST_SECTION 4
+enum {
+    SC_NIL = 0, SC_TEXT = 1, SC_DATA = 2, SC_BSS = 3, SC_ABS = 5, SC_UNDEFINED = 6,
+    SC_SDATA = 13, SC_SBSS = 14, SC_RDATA = 15,
+    SC_COMMON = 17, SC_SCOMMON = 18, SC_INIT = 22, SC_FINI = 26
+};
+#define INDEX_NIL 0xfffff
+/* The index of a stab is its type and this. */
+#define STAB 0x8f300
+#define IS_STAB(index) (((index) & 0xfff00) == STAB)
+
+/* The sections that have a storage class. */
+static const struct {
+    const char *name;
+    unsigned sc;
+} classes[] = {
+    {".text", SC_TEXT}, {".init", SC_INIT}, {".fini", SC_FINI}, {".data", SC_DATA},
+    {".rodata", SC_RDATA}, {".sdata", SC_SDATA}, {".sbss", SC_SBSS}, {".bss", SC_BSS},
+    {".rdata", SC_RDATA}
+};
+
+/* The largest part of a table that a file descriptor may have. */
+#define MAX_PART 0x4000000
+
+static struct buf lines, pdrs, syms, opts, auxs, fdrs, rfds, exts;
+static struct strings ss, ssext;
+static uint32_t nlines;
+
+static uint32_t count(const struct buf *b, const struct table *t)
+{
+    return (uint32_t)(b->len / t->size);
+}
+
+/* Read the section of OBJ.  One that is too short for its header and a file descriptor
+   goes on in zeros. */
+static void read_section(struct object *obj)
+{
+    const unsigned char *sh = obj->headers + obj->mdebug_index * SHDR_SIZE, *p;
+    uint32_t size = get_le32(sh + 20);
+    unsigned char *all;
+    p = object_read(obj, get_le32(sh + 16), size);
+    obj->mdebug_all = p;
+    if (size >= MDEBUG_HEADER_SIZE)
+        return;
+    all = xcalloc(MDEBUG_HEADER_SIZE, 1);
+    if (size)
+        memcpy(all, p, size);
+    obj->mdebug_all = all;
+}
+
+/* The string at OFFSET of the N bytes at P. */
+static const char *string(const unsigned char *p, uint32_t n, uint32_t offset)
+{
+    return offset < n && memchr(p + offset, 0, n - offset) ? (const char *)p + offset : "";
+}
+
+/* A section of debugging information that has been read.  What is outside of it counts
+   as zeros. */
+struct view {
+    const unsigned char *header;
+    const unsigned char *p;
+    uint32_t offset, size;      /* where it is in the file */
+};
+
+static struct view view_of(const struct object *obj)
+{
+    const unsigned char *sh = obj->headers + obj->mdebug_index * SHDR_SIZE;
+    struct view v = {obj->mdebug_all, obj->mdebug_all, get_le32(sh + 16),
+                     get_le32(sh + 20)};
+    return v;
+}
+
+/* The offset in V of the entry I of the table T, which is not in it if it is not less
+   than its size. */
+static uint32_t entry_at(const struct view *v, const struct table *t, uint32_t i)
+{
+    return get_le32(v->header + t->offset) + i * t->size - v->offset;
+}
+
+#define MAX_ENTRY 72
+
+/* The entry I of the table T of V.  One that is not in it as a whole is put in ROOM. */
+static const unsigned char *entry(const struct view *v, const struct table *t, uint32_t i,
+                                  unsigned char room[MAX_ENTRY])
+{
+    uint32_t at = entry_at(v, t, i), k;
+    if (at < v->size && v->size - at >= t->size)
+        return v->p + at;
+    for (k = 0; k < t->size; k++, at++)
+        room[k] = at < v->size ? v->p[at] : 0;
+    return room;
+}
+
+/* The number of file descriptors in V. */
+static uint32_t count_files(const struct view *v)
+{
+    uint32_t n = get_le32(v->header + fdr_table.count);
+    return get_le32(v->header + fdr_table.offset) && n <= MAX_OFFSET ? n : 0;
+}
+
+/* The strings of V from OFFSET on, or "". */
+static const char *string_at(const struct view *v, uint32_t offset)
+{
+    return string(v->p, v->size, entry_at(v, &ss_table, offset));
+}
+
+static int has_mdebug(const struct object *obj)
+{
+    return obj->mdebug && get_le16(obj->mdebug) == MAGIC &&
+           get_le16(obj->mdebug + 2) == ASSEMBLER_STAMP;
+}
+
+static unsigned section_class(const char *name)
+{
+    size_t i;
+    for (i = 0; i < ARRAY_SIZE(classes); i++)
+        if (!strcmp(classes[i].name, name))
+            return classes[i].sc;
+    return SC_ABS;
+}
+
+/* Whether the value of a symbol is an address in the section of its
+   storage class. */
+static int is_address(unsigned st, uint32_t index)
+{
+    switch (st) {
+    case ST_NIL:
+        return !IS_STAB(index);
+    case ST_GLOBAL: case ST_STATIC: case ST_LABEL: case ST_PROC: case ST_STATIC_PROC:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* The first section of OBJ in the output section of storage class SC, or
+   NULL.  One at address 0 gives way to those behind it in the object. */
+static const struct insec *find_section(const struct object *obj, unsigned sc)
+{
+    const struct insec *found = NULL;
+    unsigned i;
+    for (i = 0; i < obj->nsecs; i++) {
+        const struct insec *s = obj->secs[i];
+        if (s && s->slot && section_class(s->slot->out->name) == sc &&
+            (!found || !found->addr || s->addr < found->addr))
+            found = s;
+    }
+    return found;
+}
+
+/* The address of the place OFFSET in the sections of OBJ of storage class SC, or -1 if
+   that is -1 itself and in code. */
+static uint32_t place_value(const struct object *obj, uint32_t offset, unsigned sc)
+{
+    const struct insec *s = find_section(obj, sc);
+    return s && !(sc == SC_TEXT && offset == 0xffffffff) ? s->addr + offset : offset;
+}
+
+/* The information being merged.  It is changed on the way, which shows where tables
+   overlap. */
+static struct view input;
+static unsigned char *input_bytes;
+
+static void change(const struct table *t, uint32_t i, unsigned field, uint32_t value)
+{
+    uint32_t at = entry_at(&input, t, i) + field;
+    int k;
+    for (k = 0; k < 4; k++, at++, value >>= 8)
+        if (at < input.size)
+            input_bytes[at] = (unsigned char)value;
+}
+
+/* The size in bytes of N entries of the table T, which has 32 bits and a sign. */
+static uint32_t part_size(const struct table *t, uint32_t n)
+{
+    uint32_t size = n * t->size;
+    if (size > MAX_OFFSET)
+        return 0;
+    if (size > MAX_PART)
+        fatal("Debug information is currupt");
+    return size;
+}
+
+/* Append the SIZE bytes of the input from the entry FIRST of the table T on to B. */
+static size_t add_part(struct buf *b, const struct table *t, uint32_t first, uint32_t size)
+{
+    uint32_t at = entry_at(&input, t, first), before = 0, there;
+    size_t to = buf_put(b, NULL, size);
+    if (at >= input.size) {
+        before = 0 - at;
+        at = 0;
+    }
+    if (before >= size)
+        return to;
+    there = input.size - at;
+    if (there > size - before)
+        there = size - before;
+    memcpy(b->p + to + before, input.p + at, there);
+    return to;
+}
+
+/* Add the local symbols of the file descriptor F of OBJ. */
+static void add_syms(const struct object *obj, const unsigned char *f)
+{
+    uint32_t size = part_size(&sym_table, get_le32(f + FDR_CSYM));
+    uint32_t first = get_le32(f + FDR_ISYM_BASE), iss_base = get_le32(f + FDR_ISS_BASE), i;
+    for (i = first; size; i++, size -= size < sym_table.size ? size : sym_table.size) {
+        unsigned char room[MAX_ENTRY];
+        const unsigned char *p = entry(&input, &sym_table, i, room);
+        uint32_t value = get_le32(p + 4), bits = get_le32(p + 8);
+        uint32_t iss = strings_put(&ss, string_at(&input, iss_base + get_le32(p)));
+        unsigned sc = bits >> 6 & 31;
+        if (is_address(bits & 63, bits >> 12) && sc != SC_ABS)
+            value = place_value(obj, value, sc);
+        change(&sym_table, i, 0, iss);
+        change(&sym_table, i, 4, value);
+        buf_put32(&syms, iss);
+        buf_put32(&syms, value);
+        buf_put32(&syms, bits);
+    }
+}
+
+/* The number of the first procedure of the file descriptor F and how many it has, of which
+   4 bits each are among its flags. */
+static uint32_t first_procedure(const unsigned char *f)
+{
+    return get_le16(f + FDR_IPD_FIRST) | (get_le32(f + FDR_BITS) >> 11 & 15) << 16;
+}
+
+static uint32_t count_procedures(const unsigned char *f)
+{
+    return get_le16(f + FDR_CPD) | (get_le32(f + FDR_BITS) >> 15 & 15) << 16;
+}
+
+/* Add the procedures of the file descriptor F, whose addresses count from its code. */
+static void add_procs(const unsigned char *f)
+{
+    add_part(&pdrs, &pdr_table, first_procedure(f), part_size(&pdr_table, count_procedures(f)));
+}
+
+/* Change a field of the file descriptor R, which is the entry K of the input. */
+static void change_file(unsigned char *r, uint32_t k, unsigned field, uint32_t value)
+{
+    put_le32(r + field, value);
+    change(&fdr_table, k, field, value);
+}
+
+/* Take over what the entry K of the input has other than the file descriptor R since symbols
+   or procedures that lie over it have been changed.  F is what R was at first. */
+static void take_changes(unsigned char *f, unsigned char *r, uint32_t k)
+{
+    uint32_t at = entry_at(&input, &fdr_table, k), i;
+    for (i = 0; i < fdr_table.size; i++, at++)
+        if (at < input.size && input.p[at] != r[i])
+            f[i] = r[i] = input.p[at];
+}
+
+/* Add the file descriptor K of OBJ.  What has no part of a table keeps its place. */
+static void add_file(const struct object *obj, uint32_t k)
+{
+    unsigned char f[MAX_ENTRY], r[MAX_ENTRY];
+    const struct insec *text = find_section(obj, SC_TEXT);
+    uint32_t addr = text ? text->addr : 0, cb_line, copt, npdrs = count(&pdrs, &pdr_table);
+    memcpy(f, entry(&input, &fdr_table, k, f), fdr_table.size);
+    memcpy(r, f, sizeof r);
+    change_file(r, k, FDR_ADR, get_le32(f + FDR_ADR) + addr);
+    change_file(r, k, FDR_RSS, strings_put(&ss, string_at(&input, get_le32(f + FDR_ISS_BASE) +
+                                                                  get_le32(f + FDR_RSS))));
+    change_file(r, k, FDR_ISS_BASE, 0);
+    if (get_le32(f + FDR_CSYM))
+        change_file(r, k, FDR_ISYM_BASE, count(&syms, &sym_table));
+    add_syms(obj, f);
+    take_changes(f, r, k);
+    cb_line = get_le32(f + FDR_CB_LINE);
+    copt = get_le32(f + FDR_COPT);
+    if (get_le32(f + FDR_CLINE))
+        change_file(r, k, FDR_ILINE_BASE, nlines);
+    nlines += get_le32(f + FDR_CLINE);
+    if (copt)
+        change_file(r, k, FDR_IOPT_BASE, count(&opts, &opt_table));
+    add_part(&opts, &opt_table, get_le32(f + FDR_IOPT_BASE), part_size(&opt_table, copt));
+    change_file(r, k, FDR_IPD_FIRST, (get_le32(f + FDR_IPD_FIRST) & 0xffff0000) | (npdrs & 0xffff));
+    change_file(r, k, FDR_BITS, (get_le32(f + FDR_BITS) & ~(uint32_t)0x7800) |
+                                (npdrs >> 16 & 15) << 11);
+    add_procs(f);
+    take_changes(f, r, k);
+    if (get_le32(f + FDR_CAUX))
+        change_file(r, k, FDR_IAUX_BASE, count(&auxs, &aux_table));
+    add_part(&auxs, &aux_table, get_le32(f + FDR_IAUX_BASE),
+             part_size(&aux_table, get_le32(f + FDR_CAUX)));
+    change_file(r, k, FDR_RFD_BASE, count(&rfds, &rfd_table));
+    add_part(&rfds, &rfd_table, get_le32(f + FDR_RFD_BASE),
+             part_size(&rfd_table, get_le32(f + FDR_CRFD)));
+    buf_put32(&rfds, count(&rfds, &rfd_table));
+    change_file(r, k, FDR_CRFD, get_le32(f + FDR_CRFD) + 1);
+    if (cb_line)
+        change_file(r, k, FDR_CB_LINE_OFFSET, (uint32_t)lines.len);
+    add_part(&lines, &line_table, get_le32(f + FDR_CB_LINE_OFFSET),
+             part_size(&line_table, cb_line));
+    put_le32(r + FDR_CB_SS, (uint32_t)ss.buf.len);
+    buf_put(&fdrs, r, sizeof r);
+}
+
+static void add_external(const char *name, uint32_t value, unsigned st, unsigned sc,
+                         uint32_t index, uint32_t ifd)
+{
+    buf_put16(&exts, 0);
+    buf_put16(&exts, ifd);
+    buf_put32(&exts, strings_put(&ssext, name));
+    buf_put32(&exts, value);
+    buf_put32(&exts, st | sc << 6 | index << 12);
+}
+
+/* The output sections, also those there are not. */
+static void add_sections(void)
+{
+    uint32_t addr = 0;
+    size_t i;
+    for (i = 0; i < 8; i++) {
+        const struct item *it;
+        for (it = items; it; it = it->next)
+            if (it->out && it->out->index && !strcmp(it->out->name, classes[i].name)) {
+                addr = it->out->addr;
+                break;
+            }
+        add_external(classes[i].name, addr, ST_SECTION, classes[i].sc, INDEX_NIL, 0xffff);
+    }
+}
+
+/* The external symbol NAME of OBJ, or -1.  They are mostly in the order of its symbols, so
+   the one behind that found LAST is looked at first. */
+static uint32_t find_external(const struct object *obj, const char *name, uint32_t last)
+{
+    uint32_t nss = get_le32(obj->mdebug + ssext_table.count), i;
+    for (i = 0; i <= obj->nexternals; i++) {
+        uint32_t k = i ? i - 1 : last + 1;
+        if (k < obj->nexternals &&
+            !strcmp(string(obj->external_names, nss,
+                           get_le32(obj->externals + k * ext_table.size + 4)), name))
+            return k;
+    }
+    return (uint32_t)-1;
+}
+
+/* Take what the external symbols of OBJ, whose file descriptors begin at
+   FIRST, tell about those it defines. */
+static void read_externals(struct object *obj, uint32_t first)
+{
+    uint32_t last = 0;
+    unsigned i;
+    for (i = 0; i < obj->nsyms; i++) {
+        struct symbol *y = obj->globals[i];
+        const unsigned char *p;
+        uint32_t k, file;
+        if (!y)
+            continue;
+        k = find_external(obj, y->name, last);
+        if (k == (uint32_t)-1)
+            continue;
+        last = k;
+        if (y->obj != obj || y->script || y->kind == SYM_UNDEFINED)
+            continue;
+        p = obj->externals + k * ext_table.size;
+        file = get_le16(p + 2);
+        y->debug_index = get_le32(p + 12) >> 12;
+        y->debug_file = file == 0xffff ? file : first + file;
+    }
+}
+
+static void add_symbol(const struct symbol *y)
+{
+    const struct outsec *o = y->kind == SYM_SECTION || y->kind == SYM_OUTSEC ?
+                             y->sec->slot->out : NULL;
+    unsigned sc = y->kind == SYM_UNDEFINED ? SC_UNDEFINED :
+                  y->kind == SYM_COMMON ? (y->small ? SC_SCOMMON : SC_COMMON) :
+                  o ? section_class(o->name) : SC_ABS;
+    add_external(y->name, y->kind == SYM_COMMON ? y->size : sym_address(y),
+                 y->type == STT_FUNC ? ST_PROC : ST_GLOBAL, sc,
+                 y->debug_index, y->debug_file);
+}
+
+static int compare_undefined(const void *a, const void *b)
+{
+    const struct symbol *x = *(struct symbol *const *)a, *y = *(struct symbol *const *)b;
+    return (x->owned < y->owned) - (x->owned > y->owned);
+}
+
+/* The undefined symbols that belong to OBJ, the last one first. */
+static void add_undefined(const struct object *obj)
+{
+    struct symbol **all = NULL;
+    size_t n = 0, i;
+    unsigned k;
+    for (k = 0; k < obj->nsyms; k++) {
+        struct symbol *y = obj->globals[k];
+        if (y && y->kind == SYM_UNDEFINED && y->obj == obj && !y->script && !y->debug_done) {
+            y->debug_done = 1;
+            all = grow(all, n, sizeof *all);
+            all[n++] = y;
+        }
+    }
+    if (n)
+        qsort(all, n, sizeof *all, compare_undefined);
+    for (i = 0; i < n; i++)
+        add_symbol(all[i]);
+    free(all);
+}
+
+/* Whether the entry K of the symbols of OBJ defines one.  Its section 0 may be a real one. */
+static int is_definition(const struct object *obj, unsigned k)
+{
+    return get_le16(obj->symtab + k * SYM_SIZE + 14) != SHN_UNDEF ||
+           object_section(obj, SHN_UNDEF);
+}
+
+/* The global symbols: those of the script and then those of each object,
+   the last one first, after the undefined ones of a relocatable output. */
+static void add_symbols(void)
+{
+    struct symbol *y, **own = NULL;
+    size_t i, n = 0;
+    for (y = symbols; y; y = y->next)
+        if (y->script && (y->kind != SYM_UNDEFINED || opt.relocatable)) {
+            own = grow(own, n, sizeof *own);
+            own[n++] = y;
+        }
+    while (n)
+        add_symbol(own[--n]);
+    free(own);
+    for (i = 0; i < nobjects; i++) {
+        const struct object *obj = objects[i];
+        unsigned k;
+        if (obj->is_own)
+            continue;
+        if (opt.relocatable)
+            add_undefined(obj);
+        for (k = obj->nsyms; k-- > 0;) {
+            y = obj->globals[k];
+            if (y && y->obj == obj && y->entry == k &&
+                y->kind != SYM_UNDEFINED && !y->script && !y->debug_done &&
+                is_definition(obj, k)) {
+                y->debug_done = 1;
+                add_symbol(y);
+            }
+        }
+    }
+}
+
+void mdebug_read_externals(struct object *obj)
+{
+    const unsigned char *h = obj->mdebug;
+    uint32_t n;
+    if (!has_mdebug(obj))
+        return;
+    obj->external_names = object_read(obj, get_le32(h + ssext_table.offset),
+                                      get_le32(h + ssext_table.count));
+    n = get_le32(h + ext_table.count) * ext_table.size;
+    /* Of the size of so many nothing is left in 32 bits. */
+    if (get_le32(h + ext_table.count) && !n)
+        object_read_error(obj);
+    obj->externals = object_read(obj, get_le32(h + ext_table.offset), n);
+    /* None that is not in the file has a name. */
+    obj->nexternals = (uint32_t)(n < obj->size ? n : obj->size) / ext_table.size;
+}
+
+/* Append B to OUT, and enter it as the table T with N entries in the
+   header. */
+static void add_table(struct buf *out, uint32_t base, const struct table *t, const struct buf *b)
+{
+    uint32_t offset = b->len ? base + (uint32_t)out->len : 0;
+    buf_put(out, b->p, b->len);
+    put_le32(out->p + t->count, count(b, t));
+    put_le32(out->p + t->offset, offset);
+}
+
+/* Whether OBJ is to have its information in the output. */
+static int is_wanted(const struct object *obj)
+{
+    return obj->mdebug_index != 0;
+}
+
+/* Whether the information of OBJ is in the output.
+ */
+static int is_merged(const struct object *obj)
+{
+    return is_wanted(obj) && has_mdebug(obj);
+}
+
+int mdebug_any(void)
+{
+    size_t i;
+    for (i = 0; i < nobjects; i++)
+        if (is_wanted(objects[i]))
+            return 1;
+    return 0;
+}
+
+/* Take a copy of the information of OBJ. */
+static void take_input(const struct object *obj)
+{
+    input = view_of(obj);
+    input_bytes = memcpy(xrealloc(input_bytes, (size_t)input.size + 1), input.p, input.size);
+    input.p = input_bytes;
+}
+
+void mdebug_merge(struct object *obj)
+{
+    uint32_t k, n, first = count(&fdrs, &fdr_table);
+    if (!ss.buf.len) {
+        struct symbol *y;
+        strings_put(&ss, "");
+        strings_put(&ssext, "");
+        for (y = symbols; y; y = y->next) {
+            y->debug_index = INDEX_NIL;
+            y->debug_file = 0xffff;
+        }
+    }
+    if (is_wanted(obj)) {
+        read_section(obj);
+        if (!obj->mdebug)
+            obj->mdebug = obj->mdebug_all;
+    }
+    if (!is_merged(obj))
+        return;
+    take_input(obj);
+    n = count_files(&input);
+    if (n > MAX_PART / fdr_table.size)
+        fatal("Debug information is currupt");
+    for (k = 0; k < n; k++)
+        add_file(obj, k);
+    read_externals(obj, first);
+}
+
+void mdebug_finish(struct buf *out, uint32_t offset)
+{
+    add_sections();
+    add_symbols();
+    buf_put(out, NULL, MDEBUG_HEADER_SIZE);
+    put_le16(out->p, MAGIC);
+    buf_align(&lines, 4);
+    add_table(out, offset, &line_table, &lines);
+    put_le32(out->p + 4, lines.len ? nlines : 0);
+    add_table(out, offset, &pdr_table, &pdrs);
+    add_table(out, offset, &sym_table, &syms);
+    add_table(out, offset, &opt_table, &opts);
+    add_table(out, offset, &aux_table, &auxs);
+    add_table(out, offset, &ss_table, &ss.buf);
+    add_table(out, offset, &ssext_table, &ssext.buf);
+    add_table(out, offset, &fdr_table, &fdrs);
+    add_table(out, offset, &rfd_table, &rfds);
+    add_table(out, offset, &ext_table, &exts);
+}

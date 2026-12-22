@@ -63,3 +63,48 @@ def obj(secs, syms=(), file='x.c', eflags=0x20924001, reginfo=None, mach=8, secs
     for h in hdrs: out += struct.pack('<10I', *h)
     out[0:52] = struct.pack('<16sHHIIIIIHHHHHH', b'\x7fELF\1\1\1' + b'\0' * 9, etype, mach, 1, 0, 0, sho, eflags, 52, 0, 0, 40, len(hdrs), len(hdrs) - 1)
     return bytes(out)
+
+def debug_obj(secs, syms, procs, lines=(), file='x.c'):
+    """An object with an .mdebug section.
+    procs: (name, start, size, static); lines: (offset, line)"""
+    ss, table, pdrs = b'\0' + file.encode() + b'\0', [], b''
+    def sym(name, value, st, sc, index):
+        nonlocal ss
+        table.append(struct.pack('<III', len(ss), value, st | sc << 6 | index << 12))
+        ss += name.encode() + b'\0'
+    sym(file, 0, 11, 1, 0)
+    for name, start, size, static in procs:
+        pdrs += struct.pack('<IiiiiiiiiHHiii', start, len(table), -1, 0, 0, -1, 0, 0, 0, 29, 31,
+                            -1, -1, 0)
+        sym(name, start, 14 if static else 6, 1, 1)
+        for offset, line in lines:
+            if start <= offset < start + size:
+                sym('$LM%d' % line, offset, 5, 1, line)
+        sym(name, size, 8, 1, 1)
+    sym(file, 0, 8, 1, 0)
+    aux = struct.pack('<II', 0, len(table))
+    ext = [y for y in syms if y[4] and y[1] != 'UND']
+    ssext, exts = b'', b''
+    for y in ext:
+        exts += struct.pack('<HhIII', 0, 0, len(ssext), y[2],
+                            (6 if y[5] == 2 else 1) | (1 if y[1] == '.text' else 2) << 6 |
+                            0xfffff << 12)
+        ssext += y[0].encode() + b'\0'
+    ss += b'\0' * (-len(ss) % 4)
+    ssext += b'\0' * (-len(ssext) % 4)
+    fdr = struct.pack('<IiiiiiiiiiHHiiiiIii', 0, 1, 0, len(ss), 0, len(table), 0, 0, 0, 0, 0,
+                      len(procs), 0, 2, 0, 0, 0, 0, 0)
+
+    def section(at):
+        parts, where, at = (pdrs, b''.join(table), aux, ss, ssext, fdr, exts), [], at + 96
+        for p in parts:
+            where.append(at if p else 0)
+            at += len(p)
+        return struct.pack('<HH23i', 0x7009, 0x20b, 0, 0, 0, 0, 0, len(procs), where[0], len(table),
+                           where[1], 0, 0, 2, where[2], len(ss), where[3], len(ssext), where[4],
+                           1, where[5], 0, 0, len(ext), where[6]) + b''.join(parts)
+
+    def build(at):
+        return obj(secs, syms, file, extra=[('.mdebug', 0x70000005, 0, section(at), 4, 1)])
+    # Its tables are told by their offsets in the file.
+    return build(build(0).index(section(0)[:4]))

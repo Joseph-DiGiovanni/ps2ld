@@ -20,7 +20,7 @@ struct strings stabs_strings;
 
 int stabs_kept(void)
 {
-    return !opt.strip_all;
+    return !opt.strip_all && !opt.strip_debug;
 }
 
 int stabs_any(void)
