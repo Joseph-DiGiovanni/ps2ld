@@ -61,6 +61,8 @@ static void section_header(const char *name, uint32_t type, uint32_t flags, uint
 /* One at the last address is not. */
 static int is_loaded(const struct outsec *o)
 {
+    if (o->noload)
+        return 0;
     return (o->flags & SHF_ALLOC) != 0 && o->lma != 0xffffffff;
 }
 
@@ -97,13 +99,20 @@ static uint32_t count_relocs(const struct outsec *o)
 static void collect_outsecs(void)
 {
     const struct item *i;
+    struct phdr *p = NULL;
     for (i = items; i; i = i->next) {
         struct outsec *o = i->out;
+        if (i->end && i->end->has_phdr)
+            p = i->end->phdr;
         if (!o)
             continue;
+        /* What names no program headers is in those of the section before. */
+        if (o->has_phdr)
+            p = o->phdr;
+        o->phdr = o->like ? o->like->phdr : p;
         if (opt.relocatable)
             o->nrel = count_relocs(o);
-        if (!o->size && !(o->orphan && o->filled) && !o->has_rels)
+        if (!o->size && !o->anchored && !(o->orphan && o->filled) && !o->has_rels)
             continue;
         outs = grow(outs, nouts, sizeof *outs);
         outs[nouts++] = o;
@@ -127,6 +136,15 @@ static struct segment *add_segment(uint32_t offset)
     g->offset = offset;
     g->align = PAGE;
     return g;
+}
+
+static size_t count_phdrs(void)
+{
+    const struct phdr *p;
+    size_t n = 0;
+    for (p = phdrs; p; p = p->next)
+        n++;
+    return n;
 }
 
 /* The program headers of the script follow the segments made for the sections
@@ -183,7 +201,7 @@ static uint32_t make_segments(void)
     size_t *in = xcalloc(nouts, sizeof *in);
     struct segment *g = NULL;
     size_t i, n = 0;
-    uint32_t end = EHDR_SIZE, first = 0, last = 0, last_data = 0;
+    uint32_t end, first = 0, last = 0, last_data = 0;
     int named = 0;
     for (i = 0; i < nouts; i++) {
         struct outsec *o = outs[i];
@@ -215,6 +233,7 @@ static uint32_t make_segments(void)
         o->offset = o->lma - g->lma;
         in[i] = nsegments - 1;
     }
+    end = EHDR_SIZE + (uint32_t)(nsegments + count_phdrs()) * PHDR_SIZE;
     for (i = 0; i < nsegments; i++) {
         g = &segments[i];
         g->offset = align_up(end, g->align);
@@ -782,7 +801,9 @@ static void write_program_headers(void)
 static void outsec_header(const struct outsec *o)
 {
     uint32_t flags = o->flags, link = 0, entsize = o->type == SHT_MIPS_REGINFO;
-    if (!o->size && o->type == SHT_NOBITS && (o->anchored || o->overlay))
+    if (o->noload)
+        flags &= ~(uint32_t)SHF_ALLOC;
+    if (!o->size && o->type == SHT_NOBITS)
         flags |= SHF_ALLOC;
     if (o->names)
         link = o->names->index;

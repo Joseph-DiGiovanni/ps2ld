@@ -39,6 +39,7 @@ static const char *const keywords[] = {
     "EXTERN", "FILEHDR", "FILL", "FLAGS", "FLOAT", "FORCE_COMMON_ALLOCATION", "GROUP", "HLL",
     "INCLUDE", "INFO", "INPUT", "KEEP", "LENGTH", "LOADADDR", "LONG", "MAP", "MAX", "MEMORY",
     "MIN", "NEXT", "NOCROSSREFS", "NOFLOAT", "NOLOAD",
+    "NONE",
     "ORIGIN", "OUTPUT", "OUTPUT_ARCH", "OUTPUT_FORMAT", "OVERLAY", "PHDRS", "PROVIDE", "PT_DYNAMIC",
     "PT_INTERP", "PT_LOAD", "PT_NOTE", "PT_NULL", "PT_PHDR", "PT_SHLIB", "QUAD", "SEARCH_DIR",
     "SECTIONS", "SHORT", "SIZEOF", "SIZEOF_HEADERS", "SORT", "SQUAD", "STARTUP", "SYSLIB",
@@ -368,24 +369,31 @@ static void memory_region(void)
 
 /* What may follow the statements of an output section, in this order: its
    memory region, which has no effect and which those of an overlay have not, its
-   program headers and its fill.  O is NULL for an overlay. */
-static void section_options(struct outsec *o, int in_overlay)
+   program headers and its fill.  O is NULL for the overlay V, whose program header
+   is that of what follows it. */
+static void section_options(struct outsec *o, struct overlay *v, int in_overlay)
 {
     if (lex_token == '>' && !in_overlay)
         memory_region();
     while (lex_token == ':') {
-        struct phdr *p;
+        struct phdr *p = NULL;
         lex_next();
-        if (!is_name())
-            fatal(0, "%s", in_overlay ? "Program header name expected" : "Expected name after :");
-        for (p = phdrs; p && strcmp(p->name, lex_text); p = p->next)
-            ;
-        if (!p)
-            fatal(0, "%s is not a recognised program header", lex_text);
+        if (!lex_is("NONE")) {
+            if (!is_name())
+                fatal(0, "%s",
+                      in_overlay ? "Program header name expected" : "Expected name after :");
+            for (p = phdrs; p && strcmp(p->name, lex_text); p = p->next)
+                ;
+            if (!p)
+                fatal(44, "%s is not a recognised program header", lex_text);
+        }
         lex_next();
         if (o) {
             o->has_phdr = 1;
             o->phdr = p;
+        } else {
+            v->has_phdr = 1;
+            v->phdr = p;
         }
     }
     if (lex_token == '=') {
@@ -407,7 +415,7 @@ static void section_body(struct outsec *o, int in_overlay)
     while (lex_token != '}')
         section_stmt(o);
     lex_next();
-    section_options(o, in_overlay);
+    section_options(o, NULL, in_overlay);
 }
 
 /* Whether the current word, a parenthesis, begins the type of an output
@@ -554,7 +562,7 @@ static void overlay(void)
     }
     lex_next();
     add_item()->end = v;
-    section_options(NULL, 0);
+    section_options(NULL, v, 0);
     *items_tail = load_symbols;
     while (*items_tail)
         items_tail = &(*items_tail)->next;

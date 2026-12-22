@@ -472,6 +472,9 @@ CASES = [
     ('vu-overlays-relocatable', OVERLAYS, None, ['-r']),
     ('many-orphans', [one(*[Sec('.text.%d' % n, 't', b'\1\0\0\0') for n in range(101)])],
      script(''), []),
+    ('noload-phdrs', [ALL], "PHDRS { a PT_LOAD; b PT_LOAD; }\n"
+     "SECTIONS {\n  .text 0x1000 : { *(.text) } :a\n"
+     "  .no (NOLOAD) : { *(.sdata) }\n  .data : { *(.data) } :b\n  .out : { *(.bss) } :NONE\n}\n", []),
     ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
      ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
     ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
