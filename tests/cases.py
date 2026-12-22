@@ -93,6 +93,10 @@ def with_overlay(name, address):
 STABS = [with_stabs('a.c'), with_stabs('b.c')]
 OVERLAYS = [with_overlay('.DVP.overlay..0x0.1.1', 0), with_overlay('.DVP.overlay..0x8.2.2', 8)]
 
+SECTIONS = debug_obj([Sec('.text.%s' % n, 't', bytes(16)) for n in 'abc'],
+                     [(n, '.text.' + n, 0, 16, 1, 2) for n in 'abc'],
+                     [(n, 0, 16, 0) for n in 'abc'], [(0, 3), (8, 7)], 'sections.c')
+
 
 def archive(*members):
     """An archive of the MEMBERS (name, contents, the symbol it defines)."""
@@ -240,6 +244,49 @@ AGAIN_DEFINED = debug_obj([Sec('.text', 't', bytes(range(32)), relocs=[(0, 2, 'f
 # The symbols of its relocations are in a section that there is not.
 UNLINKED = header(LINKED, '.rel.data', LINK, 100)
 
+
+def section(data, name):
+    """The number of the section NAME of the object DATA."""
+    out = bytearray(data)
+    shoff, = struct.unpack_from('<I', out, 32)
+    n, names = struct.unpack_from('<HH', out, 48)
+    at, = struct.unpack_from('<I', out, shoff + 40 * names + 16)
+    for i in range(1, n):
+        start = at + struct.unpack_from('<I', out, shoff + 40 * i)[0]
+        if out[start:out.index(0, start)] == name.encode():
+            return i
+    raise KeyError(name)
+
+
+def header(data, name, field, value):
+    """DATA with the word FIELD of the header of the section NAME changed to VALUE."""
+    out = bytearray(data)
+    shoff, = struct.unpack_from('<I', out, 32)
+    struct.pack_into('<I', out, shoff + 40 * section(data, name) + 4 * field, value & 0xffffffff)
+    return bytes(out)
+
+
+def place(data, name):
+    """The offset of the contents of the section NAME in DATA."""
+    shoff, = struct.unpack_from('<I', data, 32)
+    return struct.unpack_from('<I', data, shoff + 40 * section(data, name) + 16)[0]
+
+
+# The words of a section header.
+TYPE, FLAGS, OFFSET, SIZE, LINK, INFO, ENTRY = 1, 2, 4, 5, 6, 7, 9
+
+
+def second_header(data):
+    """DATA with debugging information at an offset that is not reached: where it is read from at
+    first there is something else."""
+    out = bytearray(data)
+    at = place(data, '.mdebug')
+    for i in range(at + 12, at + 96, 8):
+        v, = struct.unpack_from('<I', out, i)
+        struct.pack_into('<I', out, i, v and (v - at - 16) & 0xffffffff)
+    return header(bytes(out), '.mdebug', OFFSET, 0xfffffff0)
+
+
 # The strings of its stabs are the stabs themselves.
 OWN_STRINGS = obj([TEXT, Sec('.stab', 'n', struct.pack('<IBBHIIBBHI', 1, 0, 0, 1, 7, 22, 0x44, 0, 5, 0),
                              relocs=[(20, 2, '_start')])], [START])
@@ -278,6 +325,13 @@ CHAINED = obj([Sec('.data', 'd', bytes(8), relocs=[(0, 2, '.sec:.data')]),
                Sec('.text', 't', bytes(16), relocs=[(n, 2, 'q') for n in (0, 4, 92, 12)])],
               [START, ('q', '.data', 4, 4, 1, 1)])
 CHAINED = header(CHAINED, '.rel.data', LINK, section(CHAINED, '.rel.text'))
+
+
+def wanting(name, binding, *wanted):
+    """An object with debugging information of the function NAME, which refers to WANTED."""
+    return debug_obj([Sec('.text', 't', bytes(8), relocs=[(4 * i, 2, w) for i, w in enumerate(wanted)])],
+                     [(name, '.text', 0, 8, 1, 2)] + [(w, 'UND', 0, 0, binding, 0) for w in wanted],
+                     [(name, 0, 8, 0)], (), name + '.c')
 
 
 CASES = [
@@ -354,6 +408,7 @@ CASES = [
     ('strip-commons', [DEBUG, STRIPPED], script('.bss : { *(COMMON) }'),
      ['-strip-unused', '-e', '_start', '-G0']),
     ('strip-crossed', [CROSSED], script('.data : { *(.data) }'), ['-strip-unused', '-e', '_start']),
+    ('debug-sections', [SECTIONS], 'SECTIONS { .text 0x1000 : { *(.text.c) *(.text.*) } }', []),
     ('whole-archive', [one(), LIBRARY], script(''),
      ['-whole-archive', '1.o', '-no-whole-archive', '1.o']),
     ('address-of-typed-section', [ALL], script('.data (NOLOAD) : { *(.data) }'), ['-Tdata=0x3000']),
@@ -407,6 +462,8 @@ CASES = [
     ('strip-defined-again', [AGAIN_DEFINED], script(''), ['-strip-unused', '-e', 'last']),
     ('relocations-linked-to-nothing', [UNLINKED], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
+    ('debug-second-header', [second_header(DEBUG)], script('.data : { *(.data) }'),
+     ['-noinhibit-exec']),
     ('stabs-own-strings', [OWN_STRINGS], script(''), []),
     ('relocation-before-section', [BEFORE], script('.data : { *(.data) }'), ['-noinhibit-exec']),
     ('debug-line-counts', [debug_word(DEBUG, FILES, 28, 3), debug_word(DEBUG, FILES, 28, 5)],
@@ -419,4 +476,6 @@ CASES = [
     ('relocations-linked-to-relocations', [CHAINED], None, ['-r']),
     ('report-linked-relocations', [CHAINED], script('.data : { *(.data) }'),
      ['-report-unused', '-noinhibit-exec']),
+    ('relocatable-weak-first', [wanting('a', 2, 'one', 'two'), wanting('b', 1, 'two', 'one')], None,
+     ['-r']),
 ]

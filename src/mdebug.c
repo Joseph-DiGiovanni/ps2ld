@@ -67,8 +67,11 @@ static const struct {
     {".rdata", SC_RDATA}
 };
 
-/* The largest part of a table that a file descriptor may have. */
+#define CORRUPT "Debug information is currupt"
+/* The largest part of a table that a file descriptor may have.  One that would go around
+   the end of the address space in memory is not seen to be larger, but as none. */
 #define MAX_PART 0x4000000
+#define WRAPPED_PART 0x90000000
 
 static struct buf lines, pdrs, syms, opts, auxs, fdrs, rfds, exts;
 static struct strings ss, ssext;
@@ -167,10 +170,10 @@ static const char *string_at(const struct view *v, uint32_t offset)
     return string(v->p, v->size, entry_at(v, &ss_table, offset));
 }
 
-static int has_mdebug(const struct object *obj)
+/* Whether the information with the symbolic header H is of the kind that is merged. */
+static int has_stamp(const unsigned char *h)
 {
-    return obj->mdebug && get_le16(obj->mdebug) == MAGIC &&
-           get_le16(obj->mdebug + 2) == ASSEMBLER_STAMP;
+    return get_le16(h) == MAGIC && get_le16(h + 2) == ASSEMBLER_STAMP;
 }
 
 static unsigned section_class(const char *name)
@@ -196,30 +199,121 @@ static int is_address(unsigned st, uint32_t index)
     }
 }
 
-/* The first section of OBJ in the output section of storage class SC, or
-   NULL.  One at address 0 gives way to those behind it in the object. */
-static const struct insec *find_section(const struct object *obj, unsigned sc)
+/* The storage class of the input section S. */
+static unsigned input_class(const struct insec *s)
+{
+    if (s->flags & SHF_EXECINSTR)
+        return SC_TEXT;
+    if (!(s->flags & SHF_WRITE))
+        return SC_RDATA;
+    if (s->flags & SHF_MIPS_GPREL)
+        return s->type == SHT_NOBITS ? SC_SBSS : SC_SDATA;
+    return s->type == SHT_NOBITS ? SC_BSS : SC_DATA;
+}
+
+/* Whether there is a storage class for the section S, which neither one that is not
+   in memory has nor one of mixed or unknown uses. */
+static int has_class(const struct insec *s)
+{
+    uint32_t flags = get_le32(s->obj->headers + s->index * SHDR_SIZE + 8);
+    if (s->type == SHT_PROGBITS && (flags == SHF_ALLOC || flags == (SHF_ALLOC | SHF_EXECINSTR)))
+        return 1;
+    return (s->type == SHT_PROGBITS || s->type == SHT_NOBITS) &&
+           (flags & ~(uint32_t)SHF_MIPS_GPREL) == (SHF_ALLOC | SHF_WRITE);
+}
+
+/* The section of storage class SC in OBJ.  If there are several, that of the
+   symbol NAME, which may be followed by a colon and a type, or NULL.  Without a NAME it
+   is an error then. */
+static const struct insec *find_section(const struct object *obj, unsigned sc, const char *name)
+{
+    const struct insec *found = NULL;
+    size_t len = name ? strcspn(name, ":") : 0;
+    unsigned i;
+    int n = 0;
+    for (i = 1; i < obj->nsecs; i++)
+        if (obj->secs[i] && has_class(obj->secs[i]) && input_class(obj->secs[i]) == sc) {
+            found = obj->secs[i];
+            n++;
+        }
+    if (n < 2)
+        return found;
+    if (!name)
+        internal_error("A procedure has no symbol");
+    for (i = 1; i < obj->nsyms; i++) {
+        const unsigned char *p = (obj->given_symtab ? obj->given_symtab : obj->symtab) +
+                                 i * SYM_SIZE;
+        unsigned shndx = get_le16(p + 14);
+        const char *s = object_string(obj, get_le32(p));
+        if (shndx < obj->nsecs && obj->secs[shndx] &&
+            input_class(obj->secs[shndx]) == sc && !strncmp(s, name, len) && !s[len])
+            return obj->secs[shndx];
+    }
+    return NULL;
+}
+
+/* The one with the lower address of the first two sections of code in OBJ, or NULL. */
+static const struct insec *first_text(const struct object *obj)
 {
     const struct insec *found = NULL;
     unsigned i;
     for (i = 0; i < obj->nsecs; i++) {
         const struct insec *s = obj->secs[i];
-        if (s && s->slot && section_class(s->slot->out->name) == sc &&
-            (!found || !found->addr || s->addr < found->addr))
-            found = s;
+        if (!s || !has_class(s) || input_class(s) != SC_TEXT)
+            continue;
+        if (found)
+            return s->addr < found->addr ? s : found;
+        found = s;
     }
     return found;
 }
 
-/* The address of the place OFFSET in the sections of OBJ of storage class SC.  One of code
-   that is left out or -1 is at -1. */
-static uint32_t place_value(const struct object *obj, uint32_t offset, unsigned sc)
+/* Whether OBJ has several sections of storage class SC. */
+static int has_several(const struct object *obj, unsigned sc)
 {
-    const struct insec *s = find_section(obj, sc);
-    uint32_t moved = sc == SC_TEXT ? unused_moved(obj, offset) : offset;
-    if (sc == SC_TEXT && (moved == 0xffffffff || unused_is_cut(obj, offset)))
+    unsigned i;
+    int n = 0;
+    for (i = 1; i < obj->nsecs; i++)
+        n += obj->secs[i] && has_class(obj->secs[i]) && input_class(obj->secs[i]) == sc;
+    return n > 1;
+}
+
+/* The section that the value of a symbol of type ST, storage class *SC and INDEX counts
+   from, or NULL.  LAST is that of the last symbol that has one. */
+static const struct insec *symbol_section(const struct object *obj, unsigned st, unsigned *sc,
+                                          uint32_t index, const char *name,
+                                          const struct insec *last)
+{
+    const struct insec *s = NULL;
+    if (!is_address(st, index))
+        return NULL;
+    if (index == STAB + N_SO || index == STAB + N_SOL) {
+        if (*sc != SC_TEXT && !has_several(obj, *sc))
+            s = find_section(obj, *sc, name);
+        return s ? s : first_text(obj);
+    }
+    if (index == STAB + N_FUN && *sc == SC_DATA)
+        *sc = SC_TEXT;
+    /* One without a storage class is taken for code, but only looked for if there is a
+       choice. */
+    if (*sc != SC_NIL || has_several(obj, SC_TEXT))
+        s = find_section(obj, *sc == SC_NIL ? SC_TEXT : *sc, name);
+    if (s || (*sc != SC_NIL && !has_several(obj, *sc)))
+        return s;
+    /* Only a label may have a name of the compiler's. */
+    if (*name != '$')
+        return *sc == SC_TEXT || *sc == SC_NIL ? first_text(obj) : NULL;
+    return st == ST_LABEL ? last : NULL;
+}
+
+/* The address of the place OFFSET of S, which is for code if CODE.  One of code that is
+   left out or -1 is at -1. */
+static uint32_t place_value(const struct insec *s, uint32_t offset, int code)
+{
+    uint32_t moved = code ? unused_moved(s->obj, offset) : offset;
+    if (code && (moved == 0xffffffff || unused_is_cut(s->obj, offset)))
         return 0xffffffff;
-    return s ? s->addr + moved : moved;
+    return s->addr + moved;
 }
 
 /* The information being merged.  It is changed on the way, which shows where tables
@@ -240,7 +334,7 @@ static void change(const struct table *t, uint32_t i, unsigned field, uint32_t v
 static uint32_t part_size(const struct table *t, uint32_t n)
 {
     uint32_t size = n * t->size;
-    if (size > MAX_OFFSET)
+    if (size > WRAPPED_PART)
         return 0;
     if (size > MAX_PART)
         fatal("Debug information is currupt");
@@ -266,20 +360,40 @@ static size_t add_part(struct buf *b, const struct table *t, uint32_t first, uin
 }
 
 /* Add the local symbols of the file descriptor F of OBJ. */
-static void add_syms(const struct object *obj, const unsigned char *f)
+static void add_syms(struct object *obj, const unsigned char *f, uint32_t text)
 {
     uint32_t size = part_size(&sym_table, get_le32(f + FDR_CSYM));
     uint32_t first = get_le32(f + FDR_ISYM_BASE), iss_base = get_le32(f + FDR_ISS_BASE), i;
+    const struct insec *last = NULL, *text_sec = NULL;
     for (i = first; size; i++, size -= size < sym_table.size ? size : sym_table.size) {
         unsigned char room[MAX_ENTRY];
         const unsigned char *p = entry(&input, &sym_table, i, room);
-        uint32_t value = get_le32(p + 4), bits = get_le32(p + 8);
-        uint32_t iss = strings_put(&ss, string_at(&input, iss_base + get_le32(p)));
-        unsigned sc = bits >> 6 & 31;
-        if (is_address(bits & 63, bits >> 12) && sc != SC_ABS)
-            value = place_value(obj, value, sc);
+        uint32_t iss = get_le32(p), value = get_le32(p + 4), bits = get_le32(p + 8);
+        uint32_t index = bits >> 12;
+        unsigned st = bits & 63, sc = bits >> 6 & 31;
+        const char *name = string_at(&input, iss_base + iss);
+        const struct insec *s;
+        if (iss > get_le32(input.header + ss_table.count))
+            fatal("Debug information is currupt");
+        s = symbol_section(obj, st, &sc, index, name, last);
+        if (s)
+            last = s;
+        if (index == STAB + N_FUN && st != ST_NIL)
+            text_sec = s;
+        if (st == ST_NIL && text_sec && (index == STAB + N_LBRAC || index == STAB + N_RBRAC))
+            value = unused_moved(text_sec->obj, value) + text_sec->addr - text;
+        /* The place of a file name in code stays, even at the start of what is gone, and
+           that of something of no or another storage class is not moved at all. */
+        if (s && sc == SC_TEXT && (index == STAB + N_SO || index == STAB + N_SOL))
+            value = s->addr + unused_moved(s->obj, value);
+        else if (s)
+            value = (sc == SC_TEXT) != ((s->flags & SHF_EXECINSTR) != 0) ? s->addr + value :
+                                                            place_value(s, value, sc == SC_TEXT);
+        iss = strings_put(&ss, name);
+        bits = (bits & ~(uint32_t)0x7c0) | sc << 6;
         change(&sym_table, i, 0, iss);
         change(&sym_table, i, 4, value);
+        change(&sym_table, i, 8, bits);
         buf_put32(&syms, iss);
         buf_put32(&syms, value);
         buf_put32(&syms, bits);
@@ -298,17 +412,33 @@ static uint32_t count_procedures(const unsigned char *f)
     return get_le16(f + FDR_CPD) | (get_le32(f + FDR_BITS) >> 15 & 15) << 16;
 }
 
-/* Add the procedures of the file descriptor F of OBJ, whose addresses are those in the
-   object. */
-static void add_procs(const struct object *obj, const unsigned char *f)
+/* The name of the procedure descriptor at P of the file descriptor F, whose symbols have
+   been added, or NULL if what is where its symbol should be does not name one. */
+static const char *procedure_name(const unsigned char *f, const unsigned char *p)
+{
+    unsigned char room[MAX_ENTRY];
+    uint32_t iss = get_le32(entry(&input, &sym_table, get_le32(f + FDR_ISYM_BASE) + get_le32(p + 4),
+                                  room));
+    return iss >= ss.buf.len ? NULL : string(ss.buf.p, (uint32_t)ss.buf.len, iss);
+}
+
+/* Add the procedures of the file descriptor F of OBJ, whose addresses count from the
+   section TEXT, if there is one. */
+static void add_procs(const struct object *obj, const unsigned char *f, const struct insec *text)
 {
     uint32_t i = first_procedure(f);
     size_t at = add_part(&pdrs, &pdr_table, i, part_size(&pdr_table, count_procedures(f)));
     for (; at < pdrs.len; at += pdr_table.size, i++) {
-        uint32_t start = get_le32(pdrs.p + at);
-        put_le32(pdrs.p + at, unused_is_cut(obj, start) ? 0xffffffff :
-                                                          unused_moved(obj, start));
-        change(&pdr_table, i, 0, get_le32(pdrs.p + at));
+        unsigned char *p = pdrs.p + at;
+        const char *name = procedure_name(f, p);
+        const struct insec *s = find_section(obj, SC_TEXT, name);
+        if (!s)
+            s = text;
+        if (s) {
+            put_le32(p, s->addr - text->addr +
+                     (unused_is_cut(s->obj, get_le32(p)) ? 0xffffffff : unused_moved(s->obj, get_le32(p))));
+            change(&pdr_table, i, 0, get_le32(p));
+        }
     }
 }
 
@@ -330,10 +460,10 @@ static void take_changes(unsigned char *f, unsigned char *r, uint32_t k)
 }
 
 /* Add the file descriptor K of OBJ.  What has no part of a table keeps its place. */
-static void add_file(const struct object *obj, uint32_t k)
+static void add_file(struct object *obj, uint32_t k)
 {
     unsigned char f[MAX_ENTRY], r[MAX_ENTRY];
-    const struct insec *text = find_section(obj, SC_TEXT);
+    const struct insec *text = first_text(obj);
     uint32_t addr = text ? text->addr : 0, cb_line, copt, npdrs = count(&pdrs, &pdr_table);
     memcpy(f, entry(&input, &fdr_table, k, f), fdr_table.size);
     memcpy(r, f, sizeof r);
@@ -343,7 +473,7 @@ static void add_file(const struct object *obj, uint32_t k)
     change_file(r, k, FDR_ISS_BASE, 0);
     if (get_le32(f + FDR_CSYM))
         change_file(r, k, FDR_ISYM_BASE, count(&syms, &sym_table));
-    add_syms(obj, f);
+    add_syms(obj, f, addr);
     take_changes(f, r, k);
     cb_line = get_le32(f + FDR_CB_LINE);
     copt = get_le32(f + FDR_COPT);
@@ -356,7 +486,7 @@ static void add_file(const struct object *obj, uint32_t k)
     change_file(r, k, FDR_IPD_FIRST, (get_le32(f + FDR_IPD_FIRST) & 0xffff0000) | (npdrs & 0xffff));
     change_file(r, k, FDR_BITS, (get_le32(f + FDR_BITS) & ~(uint32_t)0x7800) |
                                 (npdrs >> 16 & 15) << 11);
-    add_procs(obj, f);
+    add_procs(obj, f, text);
     take_changes(f, r, k);
     if (get_le32(f + FDR_CAUX))
         change_file(r, k, FDR_IAUX_BASE, count(&auxs, &aux_table));
@@ -532,10 +662,11 @@ static void add_symbol(const struct symbol *y)
 static int compare_undefined(const void *a, const void *b)
 {
     const struct symbol *x = *(struct symbol *const *)a, *y = *(struct symbol *const *)b;
-    return (x->owned < y->owned) - (x->owned > y->owned);
+    return (x->wanted < y->wanted) - (x->wanted > y->wanted);
 }
 
-/* The undefined symbols that belong to OBJ, the last one first. */
+/* The undefined symbols that OBJ is the first to refer to, the last one in the
+   list first. */
 static void add_undefined(const struct object *obj)
 {
     struct symbol **all = NULL;
@@ -543,7 +674,8 @@ static void add_undefined(const struct object *obj)
     unsigned k;
     for (k = 0; k < obj->nsyms; k++) {
         struct symbol *y = obj->globals[k];
-        if (y && y->kind == SYM_UNDEFINED && y->obj == obj && !y->script && !y->debug_done) {
+        if (y && y->kind == SYM_UNDEFINED && y->obj == obj && !y->script &&
+            !y->required && !y->debug_done) {
             y->debug_done = 1;
             all = grow(all, n, sizeof *all);
             all[n++] = y;
@@ -562,27 +694,26 @@ static int compare_entered(const void *a, const void *b)
     return (x->entered < y->entered) - (x->entered > y->entered);
 }
 
-/* Whether the entry K of the symbols of OBJ defines one.  Its section 0 may be a real one. */
+/* Whether the entry K of the symbols of OBJ defines a global one. */
 static int is_definition(const struct object *obj, unsigned k)
 {
-    return get_le16(obj->symtab + k * SYM_SIZE + 14) != SHN_UNDEF ||
-           object_section(obj, SHN_UNDEF);
+    const unsigned char *p = obj->symtab + k * SYM_SIZE;
+    return get_le16(p + 14) != SHN_UNDEF && p[12] >> 4 <= STB_WEAK;
 }
 
-/* The global symbols: those of the script and, undefined in a relocatable output,
-   of -u, and then those of each object, the last one first, after the undefined
-   ones. */
+/* The global symbols: those of the script, and then those of each object, the last
+   one first, after the undefined ones of a relocatable output. */
 static void add_symbols(void)
 {
     struct symbol *y, **own = NULL;
     size_t i, n = 0;
-    for (y = symbols; y; y = y->next)
-        if (y->script ? y->kind != SYM_UNDEFINED || opt.relocatable :
-                        y->required && y->kind == SYM_UNDEFINED && opt.relocatable) {
+    for (y = symbols; y; y = y->next) {
+        if (y->script && y->kind != SYM_UNDEFINED) {
             y->debug_done = 1;
             own = grow(own, n, sizeof *own);
             own[n++] = y;
         }
+    }
     if (n)
         qsort(own, n, sizeof *own, compare_entered);
     for (i = 0; i < n; i++)
@@ -610,7 +741,7 @@ void mdebug_read_externals(struct object *obj)
 {
     const unsigned char *h = obj->mdebug;
     uint32_t n;
-    if (!has_mdebug(obj))
+    if (!has_stamp(h))
         return;
     obj->external_names = object_read(obj, get_le32(h + ssext_table.offset),
                                       get_le32(h + ssext_table.count));
@@ -640,10 +771,14 @@ static int is_wanted(const struct object *obj)
 }
 
 /* Whether the information of OBJ is in the output.
+   That of one without sections is not, though it makes for an empty one.
  */
 static int is_merged(const struct object *obj)
 {
-    return is_wanted(obj) && has_mdebug(obj);
+    unsigned i;
+    for (i = 0; i < obj->nsecs && !obj->secs[i]; i++)
+        ;
+    return i < obj->nsecs && is_wanted(obj);
 }
 
 int mdebug_any(void)
@@ -675,20 +810,21 @@ void mdebug_merge(struct object *obj)
             y->debug_file = 0xffff;
         }
     }
-    if (is_wanted(obj)) {
+    if (is_merged(obj)) {
         mdebug_read(obj);
         if (!obj->mdebug)
             obj->mdebug = obj->mdebug_all;
+        if (!has_stamp(obj->mdebug))
+            return;
+        take_input(obj);
+        n = count_files(&input);
+        if (n > MAX_PART / fdr_table.size)
+            fatal("Debug information is currupt");
+        for (k = 0; k < n; k++)
+            add_file(obj, k);
     }
-    if (!is_merged(obj))
-        return;
-    take_input(obj);
-    n = count_files(&input);
-    if (n > MAX_PART / fdr_table.size)
-        fatal("Debug information is currupt");
-    for (k = 0; k < n; k++)
-        add_file(obj, k);
-    read_externals(obj, first);
+    if (obj->externals)
+        read_externals(obj, first);
 }
 
 void mdebug_finish(struct buf *out, uint32_t offset)

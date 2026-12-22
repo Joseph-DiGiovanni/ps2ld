@@ -277,14 +277,6 @@ void sym_add_object(struct object *obj)
     }
 }
 
-/* Let the undefined symbol Y belong to OBJ. */
-static void own(struct symbol *y, struct object *obj)
-{
-    static unsigned n;
-    y->obj = obj;
-    y->owned = ++n;
-}
-
 void sym_add_references(struct object *obj, const unsigned char *rel, size_t n)
 {
     for (; n > 0; n--, rel += REL_SIZE) {
@@ -297,14 +289,16 @@ void sym_add_references(struct object *obj, const unsigned char *rel, size_t n)
             obj->globals[sym] = sym_get(object_string(obj, get_le32(p)));
         y = obj->globals[sym];
         y->references++;
-        if (!y->obj)
-            own(y, obj);
-        /* It has to be defined if anything needs it that is not weak, which it then
-           belongs to. */
+        /* It has to be defined if anything needs it that is not weak, whose symbol it is then. */
         if (y->kind == SYM_UNDEFINED && (!y->listed || y->bind == STB_WEAK)) {
+            if (p[12] >> 4 != STB_WEAK)
+                y->obj = NULL;
             y->bind = p[12] >> 4;
-            if (y->bind != STB_WEAK && y->obj != obj)
-                own(y, obj);
+        }
+        if (!y->obj) {
+            static unsigned n;
+            y->obj = obj;
+            y->wanted = ++n;
         }
         list_symbol(y);
     }

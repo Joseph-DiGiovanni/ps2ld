@@ -158,7 +158,7 @@ struct symbol {
     uint32_t mapped;            /* what its value in the map and scripts is higher by */
     int listed;                 /* it is in the list of symbols */
     struct object *obj;         /* that defines it, or relocates with it first */
-    unsigned owned;             /* the number of the relocation that made it that one */
+    unsigned wanted;            /* the number of those that relocations refer to, by when OBJ did */
     unsigned index;             /* in the output's symbol table */
     unsigned entry;             /* its definition among the symbols of the object */
     uint32_t debug_index, debug_file;   /* in the debugging information */

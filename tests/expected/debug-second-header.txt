@@ -1,0 +1,2 @@
+status 1
+Command line : Fatal Error : Error reading from file 0.o
