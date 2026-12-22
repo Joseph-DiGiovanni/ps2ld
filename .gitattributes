@@ -1,0 +1,4 @@
+# The expected results of the tests are data, not source.
+tests/expected/** linguist-generated
+tests/expected/*.elf binary
+tests/expected/*.map -text

@@ -1,0 +1,100 @@
+/* Input files: objects and archives.
+
+   Copyright (c) 2026 Joseph DiGiovanni
+   SPDX-License-Identifier: MIT */
+
+#ifndef OBJECT_H
+#define OBJECT_H
+
+#include <stdio.h>
+
+#include "link.h"
+#include "msg.h"
+
+/* Take the input file PATH as given on the command line or in the
+   script: an object, an archive or a script.  Unless AGAIN, one that has
+   been given is not taken again.  Of those IN_GROUP only archives count. */
+void input_file(const char *path, int again, int in_group);
+/* Read the file before the others that is given later as PATH. */
+void input_first(const char *path);
+/* Take the file PATH if it is an archive. */
+void input_archive(const char *path);
+/* Take the library NAME of -l, looked for in the directories of -L. */
+void input_library(const char *name);
+/* Take the absolute symbols of the object PATH; other files have no effect. */
+void input_just_symbols(const char *path);
+/* The contents of the file PATH, sought in the directories, or NULL.  *FOUND
+   is its full path. */
+unsigned char *input_find(const char *path, char **found, size_t *size);
+void input_add_directory(const char *dir);
+/* Look in DIR instead of the current directory. */
+void input_set_directory(const char *dir);
+/* Between these an archive is searched again for what the others need. */
+void input_start_group(void);
+void input_end_group(void);
+/* Take the members of the archives that define what is undefined. */
+void input_search_archives(void);
+/* Read the files taken. */
+void input_read_all(void);
+/* Add the object NAME of the linker itself, which is the SIZE bytes at DATA. */
+void input_own(const char *name, const unsigned char *data, size_t size);
+/* Whether any file has been taken. */
+int input_any(void);
+
+const char *object_string(const struct object *obj, uint32_t offset);
+/* The section I of OBJ if it is one that can have symbols, or NULL. */
+struct insec *object_section(const struct object *obj, unsigned i);
+/* The name of the section I of OBJ, which is one it has. */
+const char *object_section_name(const struct object *obj, unsigned i);
+/* The string behind NAME in the names of the sections of OBJ, or NULL. */
+const char *object_next_section_name(const struct object *obj, const char *name);
+/* Tell that something of OBJ is not in the file, and give up. */
+NORETURN void object_read_error(const struct object *obj);
+/* Go back to the beginning of the file of OBJ. */
+void object_rewind(struct object *obj);
+
+/* Read the N bytes at OFFSET of OBJ, or give up. */
+const unsigned char *object_read(struct object *obj, uint32_t offset, size_t n);
+/* The file PATH is written now.  OUTPUT is what there is of it, or NULL for all but its end.
+   Objects of that path are read from there. */
+void object_overwrite(const char *path, const struct buf *output);
+
+/* Read the contents of S, which is one of an object. */
+const unsigned char *object_contents(const struct insec *s);
+
+/* The number of entries that S, a table of overlays, says it has. */
+unsigned object_count_overlays(const struct insec *s);
+/* The strings in the section that S links to, of which there are SIZE bytes.  The contents
+   of S itself are at P. */
+const char *object_linked_strings(const struct insec *s, const unsigned char *p, size_t *size);
+/* Read its relocations again. */
+void object_read_relocs(struct insec *s);
+/* How many tables of symbols OBJ has by their type and not only by their use. */
+unsigned object_count_symtabs(const struct object *obj);
+/* Whether the symbol SYM of OBJ is one of those that define something, */
+int object_symbol_counts(const struct object *obj, unsigned sym);
+/* and its number in the table that it is from. */
+unsigned object_table_symbol(const struct object *obj, unsigned sym);
+/* The number that the symbol SYM of a relocation has among those of OBJ that are in the output:
+   those of a table that only relocations use have the numbers of the others. */
+unsigned object_own_symbol(const struct object *obj, unsigned sym);
+/* Read the symbols of OBJ again, apart from what else is read of it.  They are as they were
+   unless something has been written over them and they are not kept. */
+void object_reread_symbols(struct object *obj);
+/* The place in the source of the byte OFFSET of section SEC of OBJ, for
+   messages. */
+struct place object_place(const struct object *obj, const struct insec *sec, uint32_t offset);
+
+/* The full path of PATH. */
+char *full_path(const char *path);
+/* Open the file PATH to be written, or return NULL. */
+FILE *create_file(const char *path, const char *mode);
+/* Remove the file PATH, but no directory. */
+void remove_file(const char *path);
+/* Whether PATTERN matches the name of a section.  Up to its first "*" case
+   counts, and "?" is any character. */
+int match_section(const char *pattern, const char *name);
+/* Whether PATTERN matches the last components of PATH. */
+int match_file(const char *pattern, const char *path);
+
+#endif
