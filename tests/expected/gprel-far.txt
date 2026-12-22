@@ -1,0 +1,2 @@
+status 0
+Command line : Error : gp relative patch value out of range for symbol q in file 0.o

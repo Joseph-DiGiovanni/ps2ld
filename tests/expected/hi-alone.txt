@@ -1,0 +1,2 @@
+status 0
+Command line : Error : No corresponding LO patch for HI patch 0 in file 0.o

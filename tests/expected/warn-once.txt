@@ -1,0 +1,2 @@
+status 0
+Command line : Error : Reference to undefined symbol u in file 0.o (total of 2 references)

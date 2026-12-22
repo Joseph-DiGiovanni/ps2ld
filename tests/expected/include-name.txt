@@ -1,0 +1,2 @@
+status 1
+1.o(2) : Fatal Error : Syntax error in assignment

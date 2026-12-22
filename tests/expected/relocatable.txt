@@ -1,0 +1,2 @@
+status 0
+<Default Script>(15) : Warning : Symbol '_start' multiply defined

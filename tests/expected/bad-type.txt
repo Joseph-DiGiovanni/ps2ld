@@ -1,0 +1,2 @@
+status 0
+Command line : Error : Bad patch type 0xa in file 0.o

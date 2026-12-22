@@ -1,0 +1,10 @@
+status 0
+0.o
+1.o
+0.o
+0.o
+1.o
+1.o
+0.o
+1.o
+Command line : Warning : Symbol '_start' multiply defined

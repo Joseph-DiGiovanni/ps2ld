@@ -1,0 +1,2 @@
+status 1
+s.ld(4) : Fatal Error : ScriptError in section type
