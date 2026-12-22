@@ -89,6 +89,9 @@ char *full_path(const char *path);
 FILE *create_file(const char *path, const char *mode);
 /* Remove the file PATH, but no directory. */
 void remove_file(const char *path);
+/* The pattern PATH as files are matched with it: one that begins with "." or ".." is
+   for the current directory. */
+const char *file_pattern(const char *path);
 /* Whether PATTERN matches the name of a section.  Up to its first "*" case
    counts, and "?" is any character. */
 int match_section(const char *pattern, const char *name);

@@ -118,6 +118,28 @@ void remove_file(const char *path)
     free(full);
 }
 
+const char *file_pattern(const char *path)
+{
+    char *dir;
+    size_t n;
+    if (path[0] != '.' || !(is_separator((unsigned char)path[1]) ||
+                            (path[1] == '.' && is_separator((unsigned char)path[2]))))
+        return path;
+    dir = full_path(".");
+    n = strlen(dir);
+    for (;; path += 2)
+        if (path[0] == '.' && path[1] == '.' && is_separator((unsigned char)path[2])) {
+            path++;
+            while (n && !is_separator((unsigned char)dir[--n]))
+                ;
+        } else if (path[0] != '.' || !is_separator((unsigned char)path[1])) {
+            break;
+        }
+    path = xasprintf("%.*s/%s", (int)n, dir, path);
+    free(dir);
+    return path;
+}
+
 /* The character C of a pattern or a name behind a "*" as it is compared: the
    separators are equal, and an upper case letter is the character that has its
    last four bits in the column of the lower case ones, "A" and "Q" being "a". */

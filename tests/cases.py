@@ -478,6 +478,9 @@ CASES = [
     ('linkonce', [one(Sec('.gnu.linkonce.t.f', 't', bytes(8)), syms=[('f', '.gnu.linkonce.t.f', 0,
                                                                       8, 2, 2)])] * 2,
      script('.f : { *(.gnu.linkonce.t.*) }'), []),
+    ('script-names', [ALL, one(DATA)], "OUTPUT_FORMAT(elf32-little)\nOUTPUT_ARCH(mips)\n"
+     "SECTIONS { .text 0x1000 : { *(.text) CONSTRUCTORS }\n"
+     "  .data : { *(EXCLUDE_FILE(1.o) .data) } }\n", []),
     ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
      ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
     ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),

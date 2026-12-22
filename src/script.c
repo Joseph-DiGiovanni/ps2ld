@@ -36,6 +36,7 @@ static struct region {
 static const char *const keywords[] = {
     "ABSOLUTE", "ADDR", "ALIGN", "ASSERT", "AT", "BLOCK", "BYTE", "CONSTRUCTORS", "COPY",
     "CREATE_OBJECT_SYMBOLS", "DEFINED", "DSECT", "ENTRY",
+    "EXCLUDE_FILE",
     "EXTERN", "FILEHDR", "FILL", "FLAGS", "FLOAT", "FORCE_COMMON_ALLOCATION", "GROUP", "HLL",
     "INCLUDE", "INFO", "INPUT", "KEEP", "LENGTH", "LOADADDR", "LONG", "MAP", "MAX", "MEMORY",
     "MIN", "NEXT", "NOCROSSREFS", "NOFLOAT", "NOLOAD",
@@ -214,6 +215,21 @@ static void skip_comma(void)
         fatal(0, "Missing item after comma");
 }
 
+/* The files of EXCLUDE_FILE. */
+static void exclude_files(const char ***files, size_t *n)
+{
+    lex_next();
+    expect('(', "Missing (");
+    while (is_file_name() || lex_token == T_PATTERN) {
+        const char *name = take_pattern();
+        *files = grow(*files, *n, sizeof **files);
+        (*files)[(*n)++] = file_pattern(name);
+    }
+    if (lex_token != ')')
+        fatal(5, "Unexpected token");
+    lex_next();
+}
+
 /* A list of section patterns up to CLOSE.  The FILE is taken for each of
    them. */
 static void section_list(struct outsec *o, const char *file, int close, int keep)
@@ -224,6 +240,11 @@ static void section_list(struct outsec *o, const char *file, int close, int keep
     while (lex_token != close) {
         const char *section;
         int sorted = lex_is("SORT");
+        if (file && lex_is("EXCLUDE_FILE")) {
+            exclude_files(&exclude, &nexclude);
+            skip_comma();
+            continue;
+        }
         if (sorted) {
             lex_next();
             expect('(', "Missing (");
@@ -262,7 +283,7 @@ static void input_spec(struct outsec *o, int keep)
         if (lex_is("CONSTRUCTORS")) {
             /* There are none, whatever their order. */
             if (!keep)
-                fatal(0, "SORT(CONSTRUCTORS) illegal as a KEEP operand");
+                warning(22, "SORT(CONSTRUCTORS) illegal as a KEEP operand - ignored");
             lex_next();
             expect(')', "Missing )");
             return;
@@ -336,7 +357,7 @@ static void section_stmt(struct outsec *o)
     } else if (lex_is("CREATE_OBJECT_SYMBOLS")) {
         lex_next();
     } else if (lex_is("CONSTRUCTORS")) {
-        fatal(0, "CONSTRUCTORS not supported");
+        lex_next();
     } else if (is_name() && is_assignment(lex_peek())) {
         const char *name = take_name();
         add_stmt(o, assignment(name));
@@ -774,10 +795,35 @@ static void include(void)
     lex_pop();
 }
 
+/* A command that has a name for its operand and no effect. */
+static void ignored_name(const char *command, int format)
+{
+    int quoted;
+    lex_next();
+    expect('(', "Missing (");
+    if (!is_name())
+        fatal(0, "%s operand must be a name", command);
+    quoted = lex_quoted;
+    lex_next();
+    if (format && lex_token == ',') {
+        int i;
+        for (i = 0; i < 2; i++) {
+            expect(',', "Missing ,");
+            if (!is_name())
+                fatal(0, quoted ? "%s's operands must be names" : "%s operand must be a name",
+                      command);
+            lex_next();
+        }
+    }
+    if (lex_token != ')')
+        fatal(0, format ? "Expecting ) after OUTPUT_FORMAT operand" : "Missing )");
+    warning(format ? 23 : 24, "%s ignored", command);
+    lex_next();
+}
+
 static void script_commands(void)
 {
     static const char *const unsupported[] = {
-        "OUTPUT_ARCH", "OUTPUT_FORMAT",
         "HLL", "SYSLIB", "TARGET", "VERSION"
     };
     size_t i;
@@ -817,6 +863,10 @@ static void script_commands(void)
             extern_symbols();
         } else if (lex_is("NOCROSSREFS")) {
             no_cross_references();
+        } else if (lex_is("OUTPUT_FORMAT")) {
+            ignored_name("OUTPUT_FORMAT", 1);
+        } else if (lex_is("OUTPUT_ARCH")) {
+            ignored_name("OUTPUT_ARCH", 0);
         } else if (lex_is("FLOAT") || lex_is("NOFLOAT")) {
             lex_next();
         } else if (lex_is("FORCE_COMMON_ALLOCATION")) {
