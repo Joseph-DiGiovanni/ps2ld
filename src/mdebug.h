@@ -15,6 +15,10 @@ struct object;
 /* Read the external symbols of the information of OBJ, whose header has been read. */
 void mdebug_read_externals(struct object *obj);
 
+/* Read the section of OBJ unless it has been.  One that is too short for its header goes on
+   in zeros. */
+void mdebug_read(struct object *obj);
+
 /* Whether any object has symbolic debugging information. */
 int mdebug_any(void);
 
@@ -24,5 +28,17 @@ void mdebug_merge(struct object *obj);
 
 /* Add what has been merged to OUT, which is written to the file at OFFSET. */
 void mdebug_finish(struct buf *out, uint32_t offset);
+
+/* A procedure: its name, its section or NULL, where it begins there and its size. */
+struct procedure {
+    const char *name;
+    struct insec *sec;
+    uint32_t start, size;
+    uint32_t number;            /* of its descriptor */
+    int is_extra;               /* there are not so many by the symbolic header */
+};
+
+/* List the procedures of OBJ in *ALL, which is to be freed.  Returns how many there are. */
+size_t mdebug_procedures(struct object *obj, struct procedure **all);
 
 #endif

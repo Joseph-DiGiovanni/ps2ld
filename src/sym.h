@@ -16,6 +16,8 @@ extern struct symbol *symbols;
 struct symbol *sym_get(const char *name);
 /* Make NAME a symbol that has to be found. */
 void sym_require(const char *name);
+/* Take the symbols marked as removed out of the list. */
+void sym_remove_marked(void);
 /* The symbol NAME, or NULL. */
 struct symbol *sym_find(const char *name);
 int sym_defined(const char *name);
@@ -33,6 +35,10 @@ int sym_value(const char *name, struct value *r);
 
 /* Likewise if it is defined and is not weak. */
 int sym_strong(const char *name, struct value *r);
+
+/* Whether S is in the symbols of the output.  One that is left out would be at -1,
+   and so any that is there is left out too. */
+int sym_kept(const struct symbol *s);
 
 /* Make S a symbol of the script. */
 void sym_assign(struct symbol *s);

@@ -31,6 +31,8 @@ struct options {
     int sort_common;
     int warn_common;
     int trace;
+    int strip_unused;
+    int report_unused;
     int force_common;           /* allocate commons even with -r */
     int no_keep_memory;
 };
@@ -41,12 +43,15 @@ struct outsec;
 
 /* A section of an object, or memory the linker allocates itself: a
    common symbol or the register information. */
+struct symbol;
+
 struct insec {
     const char *name;
     struct object *obj;         /* NULL for one of the linker's own */
     const char *label;          /* what the map calls one of those */
     unsigned index;             /* in the object */
     uint32_t type, flags, size, align;
+    uint32_t full_size;         /* what it was before functions were left out */
     uint32_t grown;             /* how much of the size is behind the contents */
     const unsigned char *data;  /* NULL until they are read */
     int is_relocated;           /* they are, as those of a table of overlays */
@@ -58,6 +63,8 @@ struct insec {
     unsigned char *dropped;     /* those that a relocatable output is without */
     struct slot *slot;          /* where it is placed, or NULL */
     uint32_t addr;
+    struct func *funcs;         /* the functions in it, for -strip-unused */
+    int is_cut;                 /* any of them is left out, once it is relocated */
     struct symbol **syms;       /* the global symbols defined in it */
     size_t nsyms;
 };
@@ -95,6 +102,7 @@ struct object {
     unsigned *symbases;         /* if there are more, by section the number of the first
                                    symbol of each and 1, or 0, */
     unsigned *symused;          /* and how many of them define something */
+    const unsigned char *given_symtab;  /* that before functions were left out */
     unsigned nsyms;
     unsigned nused;             /* the first of them that define something */
     unsigned lost;              /* the section of its symbols or their strings that is not in
@@ -103,6 +111,9 @@ struct object {
     const char *strtab;
     uint32_t gp;                /* its global pointer */
     size_t strsize;
+    size_t first_func, nfuncs;  /* its functions, for -strip-unused, */
+    int is_cut;                 /* and whether any of them is left out */
+    int lost_commons;           /* its commons are only in the map */
     struct symbol **globals;    /* by symbol index, NULL for local ones */
     unsigned *locals;           /* the indexes of those in a relocatable output */
     unsigned char *gone;        /* which of those are left out, or NULL */
@@ -139,6 +150,12 @@ struct symbol {
     int script;                 /* assigned in the script */
     unsigned references;        /* relocations that refer to it, and options */
     int reported;               /* it has been said not to be defined */
+    int required;               /* it has to be found */
+    unsigned entered;           /* the number of the assignment or the -u that
+                                   made it one of the script or a required one */
+    int removed;                /* it is not to be in the output */
+    int only_mapped;            /* it is removed, but not from the map */
+    uint32_t mapped;            /* what its value in the map and scripts is higher by */
     int listed;                 /* it is in the list of symbols */
     struct object *obj;         /* that defines it, or relocates with it first */
     unsigned owned;             /* the number of the relocation that made it that one */

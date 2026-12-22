@@ -73,6 +73,9 @@ static void list_symbol(struct symbol *s)
     symbols_tail = &s->next;
 }
 
+/* The number of symbols of the script and of -u. */
+static unsigned nentered;
+
 void sym_require(const char *name)
 {
     struct symbol *s;
@@ -80,14 +83,36 @@ void sym_require(const char *name)
     if (!strcmp(name, "."))
         return;
     s = sym_get(name);
+    if (!s->script && !s->required)
+        s->entered = ++nentered;
     s->references++;
+    s->required = 1;
     list_symbol(s);
+}
+
+void sym_remove_marked(void)
+{
+    struct symbol **p = &symbols;
+    while (*p)
+        if ((*p)->removed && !(*p)->only_mapped) {
+            (*p)->index = 0;
+            *p = (*p)->next;
+        } else {
+            p = &(*p)->next;
+        }
+    symbols_tail = p;
+}
+
+/* Whether S is of a function that is left out. */
+static int is_gone(const struct symbol *s)
+{
+    return s->removed && !s->only_mapped;
 }
 
 int sym_defined(const char *name)
 {
     const struct symbol *s = sym_find(name);
-    return s && s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON;
+    return s && s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON && !is_gone(s);
 }
 
 uint32_t sym_address(const struct symbol *s)
@@ -117,9 +142,14 @@ int sym_value(const char *name, struct value *r)
     const struct symbol *s = sym_find(name);
     if (!s || (s->kind == SYM_UNDEFINED && !s->listed))
         return 0;
-    r->v = sym_address(s);
+    r->v = sym_address(s) + s->mapped;
     r->sec = (s->kind == SYM_SECTION || s->kind == SYM_OUTSEC) && s->sec->slot ? s->sec : NULL;
     return 1;
+}
+
+int sym_kept(const struct symbol *s)
+{
+    return !s->removed && !(s->kind == SYM_SECTION && s->value == 0xffffffff);
 }
 
 int sym_strong(const char *name, struct value *r)
@@ -131,6 +161,8 @@ int sym_strong(const char *name, struct value *r)
 void sym_assign(struct symbol *s)
 {
     list_symbol(s);
+    if (!s->script)
+        s->entered = ++nentered;
     s->script = 1;
     s->kind = SYM_ABSOLUTE;
     s->type = STT_OBJECT;

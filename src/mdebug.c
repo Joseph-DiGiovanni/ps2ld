@@ -17,6 +17,7 @@
 #include "mdebug.h"
 #include "object.h"
 #include "sym.h"
+#include "unused.h"
 #include "util.h"
 
 #define MAGIC 0x7009
@@ -78,13 +79,13 @@ static uint32_t count(const struct buf *b, const struct table *t)
     return (uint32_t)(b->len / t->size);
 }
 
-/* Read the section of OBJ.  One that is too short for its header and a file descriptor
-   goes on in zeros. */
-static void read_section(struct object *obj)
+void mdebug_read(struct object *obj)
 {
     const unsigned char *sh = obj->headers + obj->mdebug_index * SHDR_SIZE, *p;
     uint32_t size = get_le32(sh + 20);
     unsigned char *all;
+    if (obj->mdebug_all)
+        return;
     p = object_read(obj, get_le32(sh + 16), size);
     obj->mdebug_all = p;
     if (size >= MDEBUG_HEADER_SIZE)
@@ -136,6 +137,21 @@ static const unsigned char *entry(const struct view *v, const struct table *t, u
     for (k = 0; k < t->size; k++, at++)
         room[k] = at < v->size ? v->p[at] : 0;
     return room;
+}
+
+/* The first entry of the table T of V from I on that is in it at least in part.  If there
+   is none it is not there itself. */
+static uint32_t first_entry(const struct view *v, const struct table *t, uint32_t i)
+{
+    uint32_t at = entry_at(v, t, i);
+    return at < v->size ? i : i + (0 - at) / t->size;
+}
+
+/* Whether the entry I of the table T is not in V at all. */
+static int is_outside(const struct view *v, const struct table *t, uint32_t i)
+{
+    uint32_t at = entry_at(v, t, i);
+    return at >= v->size && at + (t->size - 1) >= at;
 }
 
 /* The number of file descriptors in V. */
@@ -195,12 +211,15 @@ static const struct insec *find_section(const struct object *obj, unsigned sc)
     return found;
 }
 
-/* The address of the place OFFSET in the sections of OBJ of storage class SC, or -1 if
-   that is -1 itself and in code. */
+/* The address of the place OFFSET in the sections of OBJ of storage class SC.  One of code
+   that is left out or -1 is at -1. */
 static uint32_t place_value(const struct object *obj, uint32_t offset, unsigned sc)
 {
     const struct insec *s = find_section(obj, sc);
-    return s && !(sc == SC_TEXT && offset == 0xffffffff) ? s->addr + offset : offset;
+    uint32_t moved = sc == SC_TEXT ? unused_moved(obj, offset) : offset;
+    if (sc == SC_TEXT && (moved == 0xffffffff || unused_is_cut(obj, offset)))
+        return 0xffffffff;
+    return s ? s->addr + moved : moved;
 }
 
 /* The information being merged.  It is changed on the way, which shows where tables
@@ -279,10 +298,18 @@ static uint32_t count_procedures(const unsigned char *f)
     return get_le16(f + FDR_CPD) | (get_le32(f + FDR_BITS) >> 15 & 15) << 16;
 }
 
-/* Add the procedures of the file descriptor F, whose addresses count from its code. */
-static void add_procs(const unsigned char *f)
+/* Add the procedures of the file descriptor F of OBJ, whose addresses are those in the
+   object. */
+static void add_procs(const struct object *obj, const unsigned char *f)
 {
-    add_part(&pdrs, &pdr_table, first_procedure(f), part_size(&pdr_table, count_procedures(f)));
+    uint32_t i = first_procedure(f);
+    size_t at = add_part(&pdrs, &pdr_table, i, part_size(&pdr_table, count_procedures(f)));
+    for (; at < pdrs.len; at += pdr_table.size, i++) {
+        uint32_t start = get_le32(pdrs.p + at);
+        put_le32(pdrs.p + at, unused_is_cut(obj, start) ? 0xffffffff :
+                                                          unused_moved(obj, start));
+        change(&pdr_table, i, 0, get_le32(pdrs.p + at));
+    }
 }
 
 /* Change a field of the file descriptor R, which is the entry K of the input. */
@@ -329,7 +356,7 @@ static void add_file(const struct object *obj, uint32_t k)
     change_file(r, k, FDR_IPD_FIRST, (get_le32(f + FDR_IPD_FIRST) & 0xffff0000) | (npdrs & 0xffff));
     change_file(r, k, FDR_BITS, (get_le32(f + FDR_BITS) & ~(uint32_t)0x7800) |
                                 (npdrs >> 16 & 15) << 11);
-    add_procs(f);
+    add_procs(obj, f);
     take_changes(f, r, k);
     if (get_le32(f + FDR_CAUX))
         change_file(r, k, FDR_IAUX_BASE, count(&auxs, &aux_table));
@@ -346,6 +373,82 @@ static void add_file(const struct object *obj, uint32_t k)
              part_size(&line_table, cb_line));
     put_le32(r + FDR_CB_SS, (uint32_t)ss.buf.len);
     buf_put(&fdrs, r, sizeof r);
+}
+
+/* The first section of OBJ that has the name of the storage class SC, or NULL. */
+static struct insec *section_of_class(const struct object *obj, unsigned sc)
+{
+    unsigned i;
+    for (i = 0; i < obj->nsecs && sc != SC_ABS; i++)
+        if (obj->secs[i] && section_class(obj->secs[i]->name) == sc)
+            return obj->secs[i];
+    return NULL;
+}
+
+/* Find the procedure that ends first among the symbols of the file descriptor F of V, which
+   is that of OBJ, from ISYM on and before END, which have signs.  The end is that of the
+   storage class of the procedure begun last, which counts only if there is a section of
+   that class. */
+static int find_procedure(const struct object *obj, const struct view *v,
+                          const unsigned char *f, uint32_t isym, uint32_t end,
+                          struct procedure *p)
+{
+    uint32_t base = get_le32(f + FDR_ISYM_BASE), i;
+    unsigned last = SC_NIL;
+    struct insec *sec;
+    p->name = NULL;
+    for (i = first_entry(v, &sym_table, base + isym) - base; i - isym < end - isym; i++) {
+        unsigned char room[MAX_ENTRY];
+        const unsigned char *s = entry(v, &sym_table, base + i, room);
+        uint32_t bits = get_le32(s + 8);
+        unsigned st = bits & 63, sc = bits >> 6 & 31;
+        if (is_outside(v, &sym_table, base + i))
+            break;
+        if (st == ST_PROC || st == ST_STATIC_PROC) {
+            last = sc;
+            sec = section_of_class(obj, sc);
+            if (!sec && sc != SC_NIL)
+                continue;
+            p->sec = sec;
+            p->name = string_at(v, get_le32(f + FDR_ISS_BASE) + get_le32(s));
+            p->start = get_le32(s + 4);
+        } else if (st == ST_END && sc == last) {
+            p->size = get_le32(s + 4);
+            return p->name != NULL;
+        }
+    }
+    return 0;
+}
+
+size_t mdebug_procedures(struct object *obj, struct procedure **all)
+{
+    size_t n = 0;
+    uint32_t k, i;
+    struct view v;
+    *all = NULL;
+    if (!obj->mdebug_index)
+        return 0;
+    mdebug_read(obj);
+    v = view_of(obj);
+    for (k = 0; k < count_files(&v) && !is_outside(&v, &fdr_table, k); k++) {
+        unsigned char f_room[MAX_ENTRY], room[MAX_ENTRY];
+        const unsigned char *f = entry(&v, &fdr_table, k, f_room);
+        uint32_t first = first_procedure(f), many = count_procedures(f);
+        for (i = 0; i < many; i++) {
+            /* The symbols of each reach up to those of the next one. */
+            uint32_t isym = get_le32(entry(&v, &pdr_table, first + i, room) + 4);
+            uint32_t end = i + 1 < many ? get_le32(entry(&v, &pdr_table, first + i + 1, room) + 4) :
+                                          get_le32(f + FDR_CSYM);
+            struct procedure p;
+            if ((int32_t)isym >= (int32_t)end || !find_procedure(obj, &v, f, isym, end, &p))
+                continue;
+            p.number = first + i;
+            p.is_extra = p.number >= get_le32(v.header + pdr_table.count);
+            *all = grow(*all, n, sizeof **all);
+            (*all)[n++] = p;
+        }
+    }
+    return n;
 }
 
 static void add_external(const char *name, uint32_t value, unsigned st, unsigned sc,
@@ -453,6 +556,12 @@ static void add_undefined(const struct object *obj)
     free(all);
 }
 
+static int compare_entered(const void *a, const void *b)
+{
+    const struct symbol *x = *(struct symbol *const *)a, *y = *(struct symbol *const *)b;
+    return (x->entered < y->entered) - (x->entered > y->entered);
+}
+
 /* Whether the entry K of the symbols of OBJ defines one.  Its section 0 may be a real one. */
 static int is_definition(const struct object *obj, unsigned k)
 {
@@ -460,19 +569,24 @@ static int is_definition(const struct object *obj, unsigned k)
            object_section(obj, SHN_UNDEF);
 }
 
-/* The global symbols: those of the script and then those of each object,
-   the last one first, after the undefined ones of a relocatable output. */
+/* The global symbols: those of the script and, undefined in a relocatable output,
+   of -u, and then those of each object, the last one first, after the undefined
+   ones. */
 static void add_symbols(void)
 {
     struct symbol *y, **own = NULL;
     size_t i, n = 0;
     for (y = symbols; y; y = y->next)
-        if (y->script && (y->kind != SYM_UNDEFINED || opt.relocatable)) {
+        if (y->script ? y->kind != SYM_UNDEFINED || opt.relocatable :
+                        y->required && y->kind == SYM_UNDEFINED && opt.relocatable) {
+            y->debug_done = 1;
             own = grow(own, n, sizeof *own);
             own[n++] = y;
         }
-    while (n)
-        add_symbol(own[--n]);
+    if (n)
+        qsort(own, n, sizeof *own, compare_entered);
+    for (i = 0; i < n; i++)
+        add_symbol(own[i]);
     free(own);
     for (i = 0; i < nobjects; i++) {
         const struct object *obj = objects[i];
@@ -483,9 +597,8 @@ static void add_symbols(void)
             add_undefined(obj);
         for (k = obj->nsyms; k-- > 0;) {
             y = obj->globals[k];
-            if (y && y->obj == obj && y->entry == k &&
-                y->kind != SYM_UNDEFINED && !y->script && !y->debug_done &&
-                is_definition(obj, k)) {
+            if (y && y->obj == obj && y->entry == k && y->kind != SYM_UNDEFINED &&
+                !y->script && !y->debug_done && sym_kept(y) && is_definition(obj, k)) {
                 y->debug_done = 1;
                 add_symbol(y);
             }
@@ -563,7 +676,7 @@ void mdebug_merge(struct object *obj)
         }
     }
     if (is_wanted(obj)) {
-        read_section(obj);
+        mdebug_read(obj);
         if (!obj->mdebug)
             obj->mdebug = obj->mdebug_all;
     }

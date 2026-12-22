@@ -21,6 +21,7 @@
 #include "script.h"
 #include "stabs.h"
 #include "sym.h"
+#include "unused.h"
 #include "util.h"
 
 struct object **objects;
@@ -598,7 +599,7 @@ static void read_symbols_again(struct object *obj, unsigned only, int separate)
     if (link < obj->nsecs && (!only || only == link))
         strtab = string_table(obj, obj->headers + link * SHDR_SIZE, &strsize);
     /* Those that have been changed on the way stay. */
-    if (obj->symbases)
+    if (obj->symbases || obj->given_symtab)
         return;
     obj->symtab = symtab;
     obj->strtab = strtab;
@@ -751,10 +752,14 @@ static void read_relocs(struct object *obj)
     unsigned i, n = obj->nsecs, base;
     if (obj->symtab_index)
         sym_add_object(obj);
+    /* The functions are in the debugging information. */
+    if (obj->mdebug_index && (opt.strip_unused || opt.report_unused))
+        mdebug_read(obj);
     for (i = 0; i < n; i++) {
         const unsigned char *s = obj->headers + i * SHDR_SIZE, *rel;
         const unsigned info = get_le32(s + 28), index = info & SECTION_BITS;
         struct insec *to = relocated_section(obj, index);
+        size_t first = to ? to->nrel : 0;
         if (get_le32(s + 4) != SHT_REL)
             continue;
         rel = contents(obj, s);
@@ -773,6 +778,8 @@ static void read_relocs(struct object *obj)
                 to->tables[to->ntables++] = i;
             }
             add_relocs(to, s, rel);
+            if (unused_counts(to))
+                to->data = object_contents(to);
         }
         /* Relocating them takes the place of what was read of them. */
         obj->lost = obj->symtab_index && (index == obj->symtab_index ||
@@ -781,6 +788,8 @@ static void read_relocs(struct object *obj)
         /* Those for sections that are not linked count, too. */
         if (has_symbols(obj, s, &base))
             sym_add_references(obj, rel, count_relocs(obj, s));
+        if (to && to == object_section(obj, index))
+            unused_check(to, first);
     }
     if (!obj->globals)
         sym_add_object(obj);

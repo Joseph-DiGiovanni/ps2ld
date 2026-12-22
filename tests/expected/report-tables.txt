@@ -1,0 +1,5 @@
+status 0
+Command line : Error : Could not make reference to local symbol first
+Command line : Error : Could not make reference to local symbol second
+Command line : Error : Reference to undefined section number 0x4 in file 0.o
+Command line : Error : Reference to undefined section number 0x4 in file 0.o

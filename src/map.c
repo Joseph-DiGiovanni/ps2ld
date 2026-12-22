@@ -36,7 +36,7 @@ static void line(FILE *f, uint32_t addr, uint32_t size, uint32_t align, int leve
 
 static void symbol(FILE *f, uint32_t addr, const struct symbol *y)
 {
-    line(f, addr, y->size, y->align, 3, y->name);
+    line(f, addr + y->mapped, y->size, y->align, 3, y->name);
 }
 
 static void slot(FILE *f, const struct slot *t, const char *name)

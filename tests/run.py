@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Link the objects of cases.py and compare the output file, the map, the
-messages and the exit status with the expected ones.
+"""Link the objects of cases.py and compare the output file, the map, the list of
+unused functions, the messages and the exit status with the expected ones.
 
 run.py --ld PROGRAM --out DIR"""
 import argparse, os, subprocess, sys
@@ -24,17 +24,17 @@ def link(program, d, objects, script, args):
     r = subprocess.run(cmd + names + ['-o', 'o.elf', '-Map', 'o.map'] + list(args), cwd=d,
                        capture_output=True)
     res = {'txt': b'status %d\n' % r.returncode + r.stdout + r.stderr}
-    for k in 'elf', 'map':
-        p = os.path.join(d, 'o.' + k)
+    for k, f in ('elf', 'o.elf'), ('map', 'o.map'), ('unused', 'statcov.txt'):
+        p = os.path.join(d, f)
         if os.path.exists(p):
-            with open(p, 'rb') as f:
-                res[k] = f.read()
+            with open(p, 'rb') as g:
+                res[k] = g.read()
     return res
 
 
 def normal(res, d, program):
     """Paths and the program's name depend on where the test runs."""
-    for k in 'txt', 'map':
+    for k in 'txt', 'map', 'unused':
         if k in res:
             res[k] = (res[k].replace(b'\r\n', b'\n').replace(d.encode() + b'/', b'')
                       .replace(b'@ ' + program.encode() + b'\n', b'@ ps2ld\n'))
@@ -50,7 +50,7 @@ def main():
     for name, objects, script, args in CASES:
         d = os.path.join(os.path.abspath(a.out), name)
         res, want = normal(link([ld], d, objects, script, args), d, ld), {}
-        for k in 'txt', 'elf', 'map':
+        for k in 'txt', 'elf', 'map', 'unused':
             f = os.path.join(here, 'expected', name + '.' + k)
             if os.path.exists(f):
                 with open(f, 'rb') as g:

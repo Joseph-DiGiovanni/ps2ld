@@ -45,6 +45,17 @@ PROCS = [('_start', 0, 8, 0), ('unused', 8, 12, 0), ('used', 20, 8, 0), ('last',
 DEBUG = debug_obj([CALLS, DATA], [(n, '.text', a, s, 1 - l, 2) for n, a, s, l in PROCS], PROCS,
                   [(0, 3), (8, 7), (20, 11)], 'debug.c')
 
+STRIPPED = debug_obj([Sec('.text', 't', bytes(8))], [('idle', '.text', 0, 8, 1, 2), COM],
+                     [('idle', 0, 8, 0)], (), 'idle.c')
+
+CROSSED = debug_obj([Sec('.text', 't', bytes(48), relocs=[(16, 4, 'target')]),
+                     Sec('.data', 'd', bytes(4), relocs=[(0, 2, 'place')])],
+                    [('_start', '.text', 0, 8, 1, 2), ('first', '.text', 8, 16, 1, 2),
+                     ('second', '.text', 16, 24, 1, 2), ('place', '.text', 28, 0, 1, 0),
+                     ('target', '.text', 40, 8, 1, 2)],
+                    [('_start', 0, 8, 0), ('first', 8, 16, 0), ('second', 16, 24, 0),
+                     ('target', 40, 8, 0)], (), 'crossed.c')
+
 
 def linked(data, *links):
     """DATA with the links (section, the one it is linked to, size of an entry)."""
@@ -117,6 +128,28 @@ def truncated(data, section, size):
 SHORT = truncated(obj([Sec('.data', 'd', bytes(range(20)))], [('q', '.data', 0, 4, 1, 1)]), 1, 12)
 
 
+def retargeted(data, table, section):
+    """DATA with the relocations of the section TABLE for SECTION instead."""
+    out = bytearray(data)
+    shoff, = struct.unpack_from('<I', out, 32)
+    struct.pack_into('<I', out, shoff + 40 * table + 28, section)
+    return bytes(out)
+
+
+# Two sections of code with the same name.
+FUNCS = [('_start', 1, 0, 8, 1, 2), ('unused', 1, 8, 8, 1, 2), ('called', 2, 0, 8, 1, 2),
+         ('last', 2, 8, 8, 1, 2)]
+EQUAL_NAMES = debug_obj([Sec('.text', 't', bytes(16), relocs=[(0, 4, 'called')]),
+                         Sec('.text', 't', bytes(16), relocs=[(8, 4, 'unused')])],
+                        FUNCS, [(f[0], f[2], f[3], 0) for f in FUNCS], (), 'names.c')
+# The relocations of the second of two sections come first.
+TABLE_ORDER = obj([TEXT, Sec('.a', 'd', bytes(8), relocs=[(0, 2, 'first')]),
+                   Sec('.b', 'd', bytes(8), relocs=[(4, 2, 'second')]),
+                   Sec('.other', 'n', bytes(4), type=7)],
+                  [START, ('first', '.other', 0, 4, 0, 1), ('second', '.other', 0, 4, 0, 1)])
+TABLE_ORDER = retargeted(retargeted(TABLE_ORDER, 5, 3), 6, 2)
+
+
 def section(data, name):
     """The number of the section NAME of the object DATA."""
     out = bytearray(data)
@@ -153,6 +186,25 @@ LINKED = obj([TEXT, Sec('.data', 'd', bytes(8), relocs=[(0, 2, 'q')])],
 LINKED = header(LINKED, '.rel.data', LINK, section(LINKED, '.text'))
 OTHER_SYMBOLS = header(one(DATA), '.symtab', TYPE, 3)
 
+
+def procedures(data, first, count):
+    """The object DATA with other numbers of the procedures of its source file."""
+    out = bytearray(data)
+    files, = struct.unpack_from('<I', out, place(data, '.mdebug') + 76)
+    struct.pack_into('<HH', out, files + 40, first, count)
+    return bytes(out)
+
+
+def shared_tables(data):
+    """DATA with an auxiliary entry in the second of its procedures."""
+    out = bytearray(data)
+    at = place(data, '.mdebug')
+    first, = struct.unpack_from('<I', out, at + 28)
+    struct.pack_into('<II', out, at + 48, 1, first + 52 + 3)
+    struct.pack_into('<I', out, struct.unpack_from('<I', out, at + 76)[0] + 48, 1)
+    return bytes(out)
+
+
 # Its table of symbols ends in the last one.
 CUT_SYMBOL = obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]), DATA],
                  [('q', '.data', 4, 4, 0, 1)])
@@ -171,6 +223,20 @@ SYMBOLS_LATE = header(header(obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q'
                                  [START, ('q', '.data', 4, 4, 1, 1)]),
                              '.symtab', TYPE, 3), '.rel.text', OFFSET, 0xfffffff0)
 
+
+def stamped(data, stamp):
+    """DATA with debugging information of another version."""
+    out = bytearray(data)
+    struct.pack_into('<H', out, place(data, '.mdebug') + 2, stamp)
+    return bytes(out)
+
+
+# A function that is defined again in the one before.
+AGAIN_DEFINED = debug_obj([Sec('.text', 't', bytes(range(32)), relocs=[(0, 2, 'f')])],
+                          [('f', '.text', 8, 8, 1, 2), ('f', '.text', 0, 8, 1, 2),
+                           ('g', '.text', 8, 8, 1, 2), ('last', '.text', 24, 8, 1, 2)],
+                          [('_start', 0, 8, 0), ('f', 8, 8, 0), ('g', 16, 8, 0), ('last', 24, 8, 0)],
+                          (), 'again.c')
 # The symbols of its relocations are in a section that there is not.
 UNLINKED = header(LINKED, '.rel.data', LINK, 100)
 
@@ -204,6 +270,9 @@ LARGE_NUMBER = header(LARGE_NUMBER, '.rel.data', INFO, 0x40000002)
 BEFORE_NAMES = one(Sec('.more', 't', bytes(8)), DATA, syms=[COM])
 BEFORE_NAMES = header(BEFORE_NAMES, '.shstrtab', OFFSET, place(BEFORE_NAMES, '.shstrtab') + 1)
 BEFORE_NAMES = header(header(BEFORE_NAMES, 'text', 0, 0), 'more', 0, 0xffffffff)
+# The register information makes the first section larger, of which nothing is left then.
+GROWN = debug_obj([Sec('.text', 't', b'\x44' * 16), DATA, REGINFO], [START],
+                  [('_start', 0, 8, 0), ('last', 8, 8, 0)], (), 'grown.c')
 # The relocations of its data are linked to those of its code, of which the last two are a symbol.
 CHAINED = obj([Sec('.data', 'd', bytes(8), relocs=[(0, 2, '.sec:.data')]),
                Sec('.text', 't', bytes(16), relocs=[(n, 2, 'q') for n in (0, 4, 92, 12)])],
@@ -280,6 +349,11 @@ CASES = [
     ('debug', [DEBUG, one(DATA)], script('.data : { *(.data) }'), []),
     ('debug-relocatable', [DEBUG], None, ['-r']),
     ('strip-debug', [DEBUG], None, ['-S']),
+    ('strip-unused', [DEBUG], script(''), ['-strip-unused', '-e', '_start']),
+    ('strip-unused-keep', [DEBUG], script(''), ['-strip-unused', '-e', '_start', '-u', 'unused']),
+    ('strip-commons', [DEBUG, STRIPPED], script('.bss : { *(COMMON) }'),
+     ['-strip-unused', '-e', '_start', '-G0']),
+    ('strip-crossed', [CROSSED], script('.data : { *(.data) }'), ['-strip-unused', '-e', '_start']),
     ('whole-archive', [one(), LIBRARY], script(''),
      ['-whole-archive', '1.o', '-no-whole-archive', '1.o']),
     ('address-of-typed-section', [ALL], script('.data (NOLOAD) : { *(.data) }'), ['-Tdata=0x3000']),
@@ -304,11 +378,18 @@ CASES = [
     ('include-name', [one(), b'a = 5\n'], 'INCLUDE ./1.o\n' + script(''), []),
     ('overlays-of-one-name', [one(DATA)], 'SECTIONS { OVERLAY : { .a { . = . + 4; } .c { } } '
                                           'OVERLAY : { .c { } .b { *(.data) } } }', []),
+    ('strip-equal-names', [EQUAL_NAMES], script(''), ['-strip-unused', '-e', '_start']),
+    ('report-equal-names', [EQUAL_NAMES], script(''), ['-report-unused', '-e', '_start']),
+    ('report-tables', [TABLE_ORDER], script('.a : { *(.a) } .b : { *(.b) }'), ['-report-unused']),
     ('stabs', STABS, script(''), []),
     ('stabs-relocatable', STABS, None, ['-r']),
     ('stabs-stripped', STABS, None, ['-r', '-S']),
     ('vu-overlays', OVERLAYS, script(''), []),
     ('vu-overlays-relocatable', OVERLAYS, None, ['-r']),
+    ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
+     ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
+    ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
+     ['-strip-unused', '-e', '_start']),
     ('cut-symbols', [CUT_SYMBOL], script('.data : { *(.data) }'), ['-noinhibit-exec']),
     ('relocations-linked-to-code', [LINKED], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
@@ -321,6 +402,9 @@ CASES = [
     ('debug-behind-end', [NO_DEBUG], script('.data : { *(.data) }'), []),
     ('relocations-before-symbols', [SYMBOLS_LATE], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
+    ('strip-other-version', [stamped(DEBUG, 0x20a)], script('.data : { *(.data) }'),
+     ['-strip-unused', '-e', '_start']),
+    ('strip-defined-again', [AGAIN_DEFINED], script(''), ['-strip-unused', '-e', 'last']),
     ('relocations-linked-to-nothing', [UNLINKED], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
     ('stabs-own-strings', [OWN_STRINGS], script(''), []),
@@ -331,5 +415,8 @@ CASES = [
      ['-noinhibit-exec']),
     ('relocations-for-large-number', [LARGE_NUMBER], None, ['-r']),
     ('name-before-table', [BEFORE_NAMES], script('.data : { *(data) }'), []),
+    ('strip-grown-section', [GROWN], 'SECTIONS { .all 0x100000 : { *(*) } }', ['-strip-unused']),
     ('relocations-linked-to-relocations', [CHAINED], None, ['-r']),
+    ('report-linked-relocations', [CHAINED], script('.data : { *(.data) }'),
+     ['-report-unused', '-noinhibit-exec']),
 ]

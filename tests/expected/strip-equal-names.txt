@@ -1,0 +1,2 @@
+status 0
+Command line : Error : Entry point label _start not defined

@@ -21,6 +21,7 @@
 #include "reloc.h"
 #include "stabs.h"
 #include "sym.h"
+#include "unused.h"
 #include "util.h"
 
 #define PAGE 0x1000
@@ -259,23 +260,33 @@ static void read_section(struct insec *s)
     object_read_relocs(s);
 }
 
+/* What is left of S, which has been read, once it is relocated.  *LEFT is its size, which
+   may be more than that of S. */
+static unsigned char *relocated(struct insec *s, uint32_t *left)
+{
+    uint32_t size = s->size, full = s->is_cut ? s->full_size : size;
+    unsigned char *p = xcalloc(s->is_cut ? unused_room(s) : size, 1);
+    memcpy(p, s->data, full - s->grown);
+    s->size = full;
+    relocate(s, p);
+    s->size = size;
+    *left = s->is_cut ? unused_cut(s, p) : size;
+    return p;
+}
+
 /* Write what S holds to its place in the file. */
 static void write_section(struct insec *s)
 {
     const struct outsec *o = s->slot->out;
-    uint32_t offset = o->offset + (s->addr - o->addr), size = s->size - s->grown;
+    uint32_t offset = o->offset + (s->addr - o->addr), size = s->size - s->grown, left;
     /* The sections of overlays only have symbols. */
     if (s->type == SHT_DVP_OVERLAY)
         return;
     read_section(s);
     if (!fits(&offset, s->type == SHT_PROGBITS ? size : s->size)) {
         /* For its messages. */
-        if (s->nrel && size <= MAX_OFFSET) {
-            unsigned char *p = xmalloc(size);
-            memcpy(p, s->data, size);
-            relocate(s, p);
-            free(p);
-        }
+        if (s->nrel && size <= MAX_OFFSET)
+            free(relocated(s, &left));
         internal_error("The contents of a section are outside the output file");
     }
     if (s->type == SHT_NOBITS) {
@@ -285,6 +296,12 @@ static void write_section(struct insec *s)
     if (s->type == SHT_MIPS_REGINFO) {
         memset(file.p + offset, 0, s->size);
         memcpy(file.p + offset, layout_reginfo, s->size < REGINFO_SIZE ? s->size : REGINFO_SIZE);
+        return;
+    }
+    if (s->is_cut) {
+        unsigned char *p = relocated(s, &left);
+        memcpy(file.p + offset, p, left < file.len - offset ? left : file.len - offset);
+        free(p);
         return;
     }
     memcpy(file.p + offset, s->data, size);
@@ -541,7 +558,8 @@ static void add_locals(struct object *obj)
         unsigned shndx = get_le16(p + 14), type = p[12] & 15;
         uint32_t value = get_le32(p + 4);
         const char *name = object_string(obj, get_le32(p));
-        if (!object_symbol_counts(obj, i) || p[12] >> 4 != STB_LOCAL || type == STT_SECTION)
+        if (!object_symbol_counts(obj, i) || p[12] >> 4 != STB_LOCAL || type == STT_SECTION ||
+            (obj->gone && obj->gone[i]))
             continue;
         if (object_section(obj, shndx)) {
             const struct insec *s = obj->secs[shndx];
@@ -579,6 +597,9 @@ static unsigned make_symtab(unsigned n)
     for (s = symbols; s; s = s->next) {
         const struct outsec *o = s->kind == SYM_SECTION || s->kind == SYM_OUTSEC ?
                                  s->sec->slot->out : NULL;
+        s->index = 0;
+        if (!sym_kept(s))
+            continue;
         s->index = nsymbols;
         if (s->kind == SYM_COMMON)
             add_symbol(s->name, s->align, s->size, STB_GLOBAL, s->type, s->other,
@@ -611,6 +632,7 @@ static void put_relocs(struct buf *b, const struct insec *s)
                 index = opt.strip_all || sym >= obj->nsyms ? 0 :
                         obj->locals[object_own_symbol(obj, sym)];
         }
+        /* Its place stays that before functions were left out. */
         buf_put32(b, output_address(s) + get_le32(r));
         buf_put32(b, index << 8 | (info & 0xff));
     }
@@ -849,7 +871,9 @@ void output_write(void)
         fatal(TOO_LARGE);
     if (opt.trace)
         trace_symbols();
-    if (opt.entry && !sym_strong(opt.entry, &entry) && !opt.relocatable)
+    if (opt.entry && !strcmp(opt.entry, "."))
+        entry.v = layout_end;
+    else if (opt.entry && !sym_strong(opt.entry, &entry) && !opt.relocatable)
         error("Entry point label %s not defined", opt.entry);
     output = create_file(opt.output, "wb");
     if (!output)

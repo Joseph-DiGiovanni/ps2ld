@@ -32,6 +32,8 @@ The main options are:
 - Layout: `-G`, `-Ttext`, `-Tdata`, `-Tbss`, `-d`, `-sort-common`.
 - Messages: `-warn-common`, `-warn-once`, `-t`, `-v`, `-V`, `-verbose`,
   `-stats`, `-help`.
+- Unused code: `-strip-unused`, which leaves out functions that nothing
+  refers to, and `-report-unused`, which lists them in `statcov.txt`.
 
 Options of other linkers that have no effect here are accepted, and those
 that need something this linker cannot do are errors.
@@ -41,11 +43,11 @@ that need something this linker cannot do are errors.
     make check
 
 links the objects of `tests/cases.py` (this needs Python 3).  The output,
-map, messages and exit status must equal those of `tests/expected`.
+map, list of unused functions, messages and exit status must equal those of
+`tests/expected`.
 
 ## Known differences
 
-- `-strip-unused` and `-report-unused` are not supported.
 - `-debug` is accepted, but no log is written.
 - With `-collect2` and several destructors the original may lose the names of the
   symbols that it adds.
@@ -58,6 +60,7 @@ map, messages and exit status must equal those of `tests/expected`.
 - A `.reginfo` section of more than 24 bytes ends in zeros, where the original adds
   unrelated bytes.
 - What damaged debugging information refers to outside its section counts as zeros.
+- Functions that take more than there is of their section may be an error.
 - Sections that a damaged header places outside the file may have other bytes of it.
 - Damaged input on which the original crashes or uses memory that it has not written
   may be linked, be an error or give other contents.

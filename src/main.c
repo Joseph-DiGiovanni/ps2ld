@@ -15,6 +15,7 @@
 #include "output.h"
 #include "script.h"
 #include "sym.h"
+#include "unused.h"
 #include "util.h"
 
 struct options opt;
@@ -95,6 +96,8 @@ static const struct option {
     {.name = "discard-all", .action = SET, .flag = &opt.discard_locals},
     {.name = "sort-common", .action = SET, .flag = &opt.sort_common},
     {.name = "warn-common", .action = SET, .flag = &opt.warn_common},
+    {.name = "strip-unused", .action = SET, .flag = &opt.strip_unused},
+    {.name = "report-unused", .action = SET, .flag = &opt.report_unused},
     {.name = "no-keep-memory", .action = SET, .flag = &opt.no_keep_memory},
     {.name = "N", .action = IGNORE}, {.name = "omagic", .action = IGNORE},
     {.name = "n", .action = IGNORE}, {.name = "nmagic", .action = IGNORE},
@@ -318,6 +321,8 @@ int main(int argc, char **argv)
     if (opt.collect)
         collect_tables();
     layout_place_own();
+    if (opt.report_unused || opt.strip_unused)
+        unused_find();
     layout_run();
     if (opt.map)
         map_write();
