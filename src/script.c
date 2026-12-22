@@ -498,11 +498,40 @@ static void output_section(const char *name)
     section_body(o, 0);
 }
 
+/* The assignments of the symbols that bound the sections of the overlay
+   being read in the memory they are loaded to. */
+static struct item *load_symbols, **load_symbols_tail = &load_symbols;
+
+/* Add the symbol __load_WHICH_NAME of the overlay section O, where NAME is
+   the section's name without its punctuation. */
+static void load_symbol(const struct outsec *o, const char *which)
+{
+    char *name = xasprintf("__load_%s_%s", which, o->name), *to = strchr(name + 7, '_') + 1;
+    const char *from;
+    struct item *i;
+    struct stmt *s;
+    if (opt.relocatable)
+        return;
+    i = xcalloc(1, sizeof *i);
+    s = new_stmt(STMT_ASSIGN);
+    for (from = to; *from; from++)
+        if (*from == '_' || (*from >= '0' && *from <= '9') ||
+            (lower(*from) >= 'a' && lower(*from) <= 'z'))
+            *to++ = *from;
+    *to = 0;
+    s->sym = sym_get(name);
+    sym_assign(s->sym);
+    s->expr = expr_load_address(o->name, !strcmp(which, "stop"));
+    i->assign = s;
+    *load_symbols_tail = i;
+    load_symbols_tail = &i->next;
+}
+
 static void overlay(void)
 {
     struct overlay *v = xcalloc(1, sizeof *v);
-    struct expr *at;            /* has no effect */
     v->place = msg_place;
+    v->has_symbols = !opt.relocatable;
     lex_next();
     if (lex_token != ':')
         v->addr_expr = expr_parse();
@@ -510,7 +539,7 @@ static void overlay(void)
     if (lex_is("NOCROSSREFS"))
         lex_next();
     if (lex_is("AT"))
-        at_operand(&at, "Missing ) after AT operand)");
+        at_operand(&v->at_expr, "Missing ) after AT operand)");
     expect('{', "Expected {");
     add_item()->begin = v;
     while (lex_token != '}') {
@@ -519,11 +548,18 @@ static void overlay(void)
             fatal(0, "Expected overlay section name");
         o = new_outsec(take_name());
         add_item()->out = o;
+        load_symbol(o, "start");
         section_body(o, 1);
+        load_symbol(o, "stop");
     }
     lex_next();
     add_item()->end = v;
     section_options(NULL, 0);
+    *items_tail = load_symbols;
+    while (*items_tail)
+        items_tail = &(*items_tail)->next;
+    load_symbols = NULL;
+    load_symbols_tail = &load_symbols;
 }
 
 static void entry(void)

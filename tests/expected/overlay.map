@@ -20,3 +20,7 @@ Address  Size     Align Out     In      File    Symbol
 00100120 00000028    10         .bss
 00100120 00000028    10                 0.o
 00100148 00000000     1         <default>
+00101000 00000000     0                         __load_start_rodata
+00101005 00000000     0                         __load_stop_rodata
+00101008 00000000     0                         __load_start_data
+0010101c 00000000     0                         __load_stop_data

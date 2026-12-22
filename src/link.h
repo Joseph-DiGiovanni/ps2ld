@@ -224,11 +224,12 @@ struct outsec {
     uint32_t type, flags, addr, lma, size, align;
     int filled;                 /* an input section was placed in it, */
     int has_data;               /* one with contents, */
-    int has_overlay;            /* one of an overlay of the vector units */
-    int mixed;                  /* they are not of one type */
-    int has_sections;           /* a section with contents was */
     int has_values;             /* data of the script are */
-    int anchored;               /* the script assigns something in it */
+    int mixed;                  /* they are not of one type */
+    int has_nobits;             /* one without contents is, */
+    int has_sections;           /* or one with contents */
+    int anchored;               /* the script assigns something in it that is
+                                   an address or not 0 */
     uint32_t offset;            /* in the file */
     unsigned index;             /* its section header, or 0 */
     uint32_t nrel, rel_offset;  /* its relocations in a relocatable file */
@@ -238,8 +239,11 @@ struct outsec {
 
 struct overlay {
     struct place place;
-    struct expr *addr_expr;
-    uint32_t addr, end;
+    struct expr *addr_expr, *at_expr;
+    int has_symbols;            /* those of the load addresses are assigned */
+    int has_phdr;               /* the program header of what follows is given */
+    struct phdr *phdr;
+    uint32_t addr, lma, align, end;
 };
 
 /* The script outside of output sections: assignments and output

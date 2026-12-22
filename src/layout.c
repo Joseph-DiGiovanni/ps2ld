@@ -58,7 +58,7 @@ static void add_contents(struct outsec *o, uint32_t type, uint32_t flags)
         if (order[i] == type)
             o->type = type;
     o->filled = 1;
-    o->has_overlay |= type == SHT_DVP_OVERLAY;
+    o->has_nobits |= type == SHT_NOBITS;
     o->flags |= flags;
 }
 
@@ -405,6 +405,11 @@ void layout_place_own(void)
 static uint32_t dot;
 static struct outsec *in;
 static int changed;
+/* The passes that are over. */
+static int passes;
+/* Whether the next pass moves something: the symbols of the load addresses of an
+   overlay, which go by the names of its sections, are assigned before its size is known. */
+static int changes;
 static struct place failed;
 
 /* What the values of this pass and their changes come to.  A pass like one before it means
@@ -427,7 +432,6 @@ struct insec *layout_anchor(struct outsec *o)
 {
     const struct stmt *s = o->stmts;
     struct slot *t;
-    o->anchored = 1;
     while (s && s->kind != STMT_SLOT)
         s = s->next;
     t = s ? s->slot : &o->rest;
@@ -536,18 +540,34 @@ static void layout_slot(struct slot *t)
     set(&t->size, dot - t->addr);
 }
 
+/* What the last pass has assigned to the symbols of the load address of an output section
+   that are not 0 puts something in it.  They go by its name. */
+static void anchor_loaded(void)
+{
+    const struct item *i;
+    const struct outsec *named;
+    for (i = items; i; i = i->next)
+        if (i->out && i->out->overlay && i->out->overlay->has_symbols) {
+            named = layout_find(i->out->name);
+            i->out->anchored |= named->lma || named->size;
+        }
+}
+
+/* Whether O, of SIZE bytes, takes no memory and so is not in the address space. */
+static int is_apart(const struct outsec *o, uint32_t size)
+{
+    return size && !(o->flags & SHF_ALLOC) && !o->has_nobits;
+}
+
 static void layout_outsec(struct outsec *o)
 {
     struct overlay *v = o->overlay;
     struct stmt *s;
-    uint32_t back = dot, end;
-    /* What takes no memory is not in the address space. */
-    int apart = o->size && !(o->flags & SHF_ALLOC);
+    uint32_t back = dot, end, lma;
+    int apart = is_apart(o, o->size);
     if (v)
         dot = v->addr;
-    if (o->has_overlay)
-        dot = 0;
-    else if (o->addr_expr)
+    if (o->addr_expr)
         dot = eval(o->addr_expr, o->place, dot);
     else if (apart)
         dot = 0;
@@ -556,7 +576,8 @@ static void layout_outsec(struct outsec *o)
     in = o;
     set(&o->addr, dot);
     in = NULL;
-    set(&o->lma, o->at_expr ? eval(o->at_expr, o->place, o->lma) : o->addr);
+    lma = v ? align_up(v->lma, o->align) : o->addr;
+    set(&o->lma, o->at_expr ? eval(o->at_expr, o->place, o->lma) : lma);
     in = o;
     for (s = o->stmts; s; s = s->next) {
         set(&s->addr, dot);
@@ -574,16 +595,28 @@ static void layout_outsec(struct outsec *o)
     end = dot;
     dot = o->addr;
     in = NULL;
+    if (v && v->has_symbols && !o->orphan && o->size != end - o->addr && layout_find(o->name) == o)
+        changes = 1;
     set(&o->size, end - o->addr);
-    if (v)
-        v->end = max_of(v->end, end);
-    dot = v ? back : end;
+    if (v) {
+        v->lma = o->lma;
+        if (!apart) {
+            v->end = max_of(v->end, end);
+            v->lma += o->size;
+        }
+    }
+    dot = v || (apart && !o->addr_expr) ? back : end;
 }
 
 static void begin_overlay(struct overlay *v)
 {
-    v->addr = v->addr_expr ? eval(v->addr_expr, v->place, dot) : dot;
+    struct value lma;
+    v->addr = align_up(v->addr_expr ? eval(v->addr_expr, v->place, dot) : dot, v->align);
     dot = v->addr;
+    v->lma = v->addr;
+    /* That of a symbol alone counts from its section. */
+    if (v->at_expr && expr_eval(v->at_expr, dot, NULL, &lma))
+        v->lma = lma.v - (lma.sec ? lma.sec->addr : 0);
     v->end = v->addr;
 }
 
@@ -621,17 +654,27 @@ void layout_run(void)
 {
     const struct item *i;
     struct overlay *v = NULL;
-    int passes = 0, next = 1;
+    int next = 1;
     uint64_t seen = 0;
     for (i = items; i; i = i->next)
-        if (i->out) {
+        if (i->begin) {
+            v = i->begin;
+            v->align = 1;
+        } else if (i->end) {
+            v = NULL;
+        } else if (i->out) {
             settle_flags(i->out);
             align_outsec(i->out);
+            if (v)
+                v->align = max_of(v->align, i->out->align);
         }
     do {
-        changed = 0;
+        changed = changes;
+        changes = 0;
         failed.file = NULL;
         trace = (uint64_t)changed;
+        if (passes)
+            anchor_loaded();
         dot = 0;
         in = NULL;
         for (i = items; i; i = i->next) {

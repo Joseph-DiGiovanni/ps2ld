@@ -414,6 +414,8 @@ CASES = [
     ('moves-back', [one()], script('. = 5;\n b = nothing;'), []),
     ('overlay-load-address', [one(DATA)],
      'SECTIONS { OVERLAY 0x1000 : AT(nothing) { .text { *(.text) } .data { *(.data) } } }', []),
+    ('overlay-empty', [one()], script('OVERLAY : { .a { . = . + 1; } .b { } }'), []),
+    ('implicit-assertion', [ALL], script('OVERLAY : { .a { } } x = ASSERT(0, m);'), []),
     ('own-load-address', [ALL], script('.data 0x200000 : AT(0x300000) { *(.data)'
                                        ' a = LOADADDR(.data); }'), []),
     ('same-names', [ALL], script('.data : { *(.rodata) } .data : { *(.data) }'), []),

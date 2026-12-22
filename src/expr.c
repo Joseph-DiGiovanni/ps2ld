@@ -61,6 +61,17 @@ struct expr *expr_binary(int op, struct expr *a, struct expr *b)
     return node(op, a, b);
 }
 
+struct expr *expr_load_address(const char *name, int end)
+{
+    struct expr *e = node(OP_LOADADDR, NULL, NULL), *size;
+    e->name = name;
+    if (!end)
+        return e;
+    size = node(OP_SIZEOF, NULL, NULL);
+    size->name = name;
+    return node('+', e, size);
+}
+
 /* The functions, by the kind of operand they take. */
 static const struct function {
     const char *name;

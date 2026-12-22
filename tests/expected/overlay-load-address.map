@@ -9,3 +9,7 @@ Address  Size     Align Out     In      File    Symbol
 00001000 00000014     8         .data
 00001000 00000014     8                 0.o
 00001014 00000000     1         <default>
+00001000 00000000     0                         __load_start_text
+00001010 00000000     0                         __load_stop_text
+00001010 00000000     0                         __load_start_data
+00001024 00000000     0                         __load_stop_data

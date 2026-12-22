@@ -27,6 +27,8 @@ uint32_t expr_parse_constant(void);
 
 struct expr *expr_number(uint32_t v);
 struct expr *expr_symbol(const char *name);
+/* The load address of the output section NAME, or that of its end. */
+struct expr *expr_load_address(const char *name, int end);
 struct expr *expr_binary(int op, struct expr *a, struct expr *b);
 
 /* Evaluate E where the location counter is DOT, in OUT or outside of the output
