@@ -58,66 +58,78 @@ struct insec {
     const char *label;          /* what the map calls one of those */
     unsigned index;             /* in the object */
     uint32_t type, flags, size, align;
+    int is_code;                /* by its header; names of a table have no flags */
     uint32_t full_size;         /* what it was before functions were left out */
     uint32_t grown;             /* how much of the size is behind the contents */
     const unsigned char *data;  /* NULL until they are read */
-    unsigned *tables;           /* the sections with its relocations */
-    size_t ntables;
+    unsigned rel_index;         /* the section with its relocations, or 0 */
     const unsigned char *rel;   /* the relocations of the object */
     size_t nrel;
-    size_t *ends;               /* how many there are up to the end of each table */
     unsigned char *dropped;     /* those that a relocatable output is without */
     struct insec *names;        /* of a table of overlays, the section with their names */
+    struct insec *other;        /* the same one if it is linked twice, as names as well, or
+                                   NULL */
     struct slot *slot;          /* where it is placed, or NULL */
     uint32_t addr;
     struct func *funcs;         /* the functions in it, for -strip-unused */
     int is_cut;                 /* any of them is left out, once it is relocated */
     struct symbol **syms;       /* the global symbols defined in it */
     size_t nsyms;
+    const unsigned char *symtab;    /* what the table of symbols of the object was when it
+                                       was relocated, */
+    const char *strtab;             /* and its strings, */
+    size_t strsize;                 /* so many */
 };
 
 /* The last offset in a file that can be reached. */
 #define MAX_OFFSET 0x7fffffff
+/* So many bytes are too many for the memory. */
+#define TOO_LARGE 0x6bb40001
+/* The most that can be asked for. */
+#define MOST_MEMORY 0xffffffe0
 
-/* Where a file is read.  That goes through a buffer, which shows after a failed seek:
-   reading goes on behind what the buffer has been filled with. */
-struct stream {
-    size_t next;                /* the offset of what is behind the buffer */
-    size_t buffered;            /* how much of the buffer is left */
-    size_t chunk;               /* how much is read at once, or 0 before that */
+/* A file that is read. */
+struct file {
+    const char *path;
+    unsigned char *data;
+    size_t size;
+    size_t at;                  /* where reading goes on */
+    const struct buf *output;   /* what there is of the output if that is this file */
 };
 
 struct object {
-    const char *path;           /* the file, or the archive it is in */
+    struct file *file;          /* that it is in, */
+    size_t start;               /* from here on */
     const char *member;         /* its name in the archive, or NULL */
     const char *name;           /* how messages and the map name it */
     unsigned number;            /* how many there are up to it */
-    const unsigned char *data;
-    size_t size;
-    size_t start;               /* where in the file it is */
-    const struct buf *output;   /* what there is of the output if that is this file */
-    struct stream in;
+    int has_machine;            /* it is for a MIPS and not for no machine */
+    int big_endian;             /* its headers and relocations are, but not its symbols */
     const unsigned char *headers;   /* its section headers */
     struct insec **secs;        /* by section index; NULL if not placed */
     unsigned nsecs;
     struct insec **placed;      /* its sections in the order of the output */
     size_t nplaced;
-    const char *secnames;       /* the names of all its sections */
+    unsigned names_index;       /* the section with the names of all, */
+    const char *secnames;       /* and those */
     size_t secnames_size;
     const unsigned char *symtab;
     unsigned symtab_index;      /* the section it is from */
     int loaded;                 /* it is in memory for a message with -no-keep-memory */
+    unsigned lost;              /* the section of its symbols or their strings that is not in
+                                   memory any more, or 0 */
     unsigned *symbases;         /* if there are more, by section the number of the first
                                    symbol of each and 1, or 0, */
     unsigned *symused;          /* and how many of them define something */
     const unsigned char *given_symtab;  /* that before functions were left out */
     unsigned nsyms;
     unsigned nused;             /* the first of them that define something */
-    unsigned lost;              /* the section of its symbols or their strings that is not in
-                                   memory any more, or 0 */
     const char *strtab;
     uint32_t gp;                /* its global pointer */
     size_t strsize;
+    const unsigned char *local_symtab;  /* that with the local symbols of the output, */
+    const char *local_strtab;           /* and its strings */
+    size_t local_strsize;
     size_t first_func, nfuncs;  /* its functions, for -strip-unused, */
     int is_cut;                 /* and whether any of them is left out */
     int lost_commons;           /* its commons are only in the map */
@@ -130,6 +142,7 @@ struct object {
     unsigned mdebug_index;          /* the section it is from */
     const unsigned char *mdebug_all;    /* all of that, once it has been read */
     const unsigned char *externals, *external_names;
+    uint32_t external_names_size;   /* how many bytes of them are in the file */
     uint32_t nexternals;
     int mdebug_named;               /* its name is that of such a section, too */
 };

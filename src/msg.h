@@ -38,6 +38,10 @@ void msg_banner(FILE *f);
 /* CODE is the number of the message, or 0 for one that has none. */
 void warning(int code, const char *fmt, ...);
 void error(int code, const char *fmt, ...);
+/* What the system said was wrong last, which some errors tell. */
+enum { NO_SUCH_FILE = 2, NO_MEMORY = 8, NEGATIVE_SEEK = 131, NO_ACCESS = 998 };
+extern int system_error;
+void error_of_system(void);
 /* An error that ends the program. */
 NORETURN void fatal(int code, const char *fmt, ...);
 void warning_at(struct place at, int code, const char *fmt, ...);

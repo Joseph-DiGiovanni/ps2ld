@@ -178,6 +178,14 @@ uint32_t align_up(uint32_t v, uint32_t align)
     return (v + align - 1) & ~(align - 1);
 }
 
+int is_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
 unsigned char *read_file(const char *path, size_t *len)
 {
     FILE *f = fopen(path, "rb");

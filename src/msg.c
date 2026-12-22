@@ -9,7 +9,7 @@
 
 #include "msg.h"
 
-int msg_errors;
+int msg_errors, system_error;
 struct place msg_place = {"Command line", 0};
 const char *msg_program = "ps2ld";
 
@@ -24,8 +24,10 @@ void msg_banner(FILE *f)
 static void banner(void)
 {
     static int done;
-    if (!done)
-        msg_banner(stderr);
+    if (done)
+        return;
+    msg_banner(stderr);
+    system_error = 0;
     done = 1;
 }
 
@@ -63,6 +65,19 @@ MESSAGE(warning_at, "warning: ", (struct place at, int code, const char *fmt, ..
 MESSAGE(error, "error: ", (int code, const char *fmt, ...), fmt, msg_place, msg_errors++)
 MESSAGE(error_at, "error: ", (struct place at, int code, const char *fmt, ...), fmt, at,
         (msg_place = unknown_place, msg_errors++))
+
+void error_of_system(void)
+{
+    const char *text = system_error == NO_SUCH_FILE ? "The system cannot find the file specified." :
+                       system_error == NEGATIVE_SEEK ?
+                       "An attempt was made to move the file pointer before the beginning of the file." :
+                       system_error == NO_ACCESS ? "Invalid access to memory location." :
+                       system_error == NO_MEMORY ?
+                       "Not enough storage is available to process this command." :
+                       "The operation completed successfully.";
+    error(15, "System error %d:%s\r\n", system_error, text);
+}
+
 NORETURN MESSAGE(fatal, "Fatal Error: ", (int code, const char *fmt, ...), fmt, msg_place,
                   exit(1))
 NORETURN MESSAGE(fatal_at, "Fatal Error: ", (struct place at, int code, const char *fmt, ...),

@@ -95,12 +95,18 @@ static uint32_t count(const struct buf *b, const struct table *t)
     return (uint32_t)(b->len / t->size);
 }
 
+/* Whether there is no memory for the section of OBJ. */
+static int is_too_large(const struct object *obj)
+{
+    return get_le32(obj->headers + obj->mdebug_index * SHDR_SIZE + 20) >= TOO_LARGE;
+}
+
 void mdebug_read(struct object *obj)
 {
     const unsigned char *sh = obj->headers + obj->mdebug_index * SHDR_SIZE, *p;
     uint32_t size = get_le32(sh + 20);
     unsigned char *all;
-    if (obj->mdebug_all)
+    if (obj->mdebug_all && !is_too_large(obj))
         return;
     p = object_read(obj, get_le32(sh + 16), size);
     obj->mdebug_all = p;
@@ -371,6 +377,8 @@ void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
     msg_place = *at;
     mdebug_read(obj);
     msg_place = before;
+    if (is_too_large(obj))
+        return;
     if (!has_magic(obj)) {
         error_at(*at, 0, "Could not read debug information as magic number is incorrect\n");
         return;
@@ -668,6 +676,8 @@ size_t mdebug_procedures(struct object *obj, struct procedure **all)
     if (!obj->mdebug_index)
         return 0;
     mdebug_read(obj);
+    if (get_le16(obj->mdebug_all) != MAGIC || get_le16(obj->mdebug_all + 2) != ASSEMBLER_STAMP)
+        return 0;
     v = view_of(obj);
     for (k = 0; k < count_files(&v) && !is_outside(&v, &fdr_table, k); k++) {
         unsigned char f_room[MAX_ENTRY], room[MAX_ENTRY];
@@ -681,8 +691,6 @@ size_t mdebug_procedures(struct object *obj, struct procedure **all)
             struct procedure p;
             if ((int32_t)isym >= (int32_t)end || !find_procedure(obj, &v, f, isym, end, &p))
                 continue;
-            p.number = first + i;
-            p.is_extra = p.number >= get_le32(v.header + pdr_table.count);
             *all = grow(*all, n, sizeof **all);
             (*all)[n++] = p;
         }
@@ -726,16 +734,42 @@ static int has_part(const struct object *obj)
     return !opt.overlays;
 }
 
+/* The byte at OFFSET of the external strings of OBJ.  What there is not of them is as in the
+   objects before. */
+static char external_byte(const struct object *obj, uint32_t offset)
+{
+    size_t i;
+    for (i = obj->number; i-- > 0;)
+        if (offset < objects[i]->external_names_size)
+            return (char)objects[i]->external_names[offset];
+    return 0;
+}
+
+/* The external string of OBJ at OFFSET, up to the next call. */
+static const char *external_name(const struct object *obj, uint32_t offset)
+{
+    static struct buf name;
+    const uint32_t n = obj->external_names_size;
+    char c;
+    if (offset < n && memchr(obj->external_names + offset, 0, n - offset))
+        return (const char *)obj->external_names + offset;
+    name.len = 0;
+    do {
+        c = external_byte(obj, offset++);
+        buf_put(&name, &c, 1);
+    } while (c);
+    return (const char *)name.p;
+}
+
 /* The external symbol NAME of OBJ, or -1.  They are mostly in the order of its symbols, so
    the one behind that found LAST is looked at first. */
 static uint32_t find_external(const struct object *obj, const char *name, uint32_t last)
 {
-    uint32_t nss = get_le32(obj->mdebug + ssext_table.count), i;
+    uint32_t i;
     for (i = 0; i <= obj->nexternals; i++) {
         uint32_t k = i ? i - 1 : last + 1;
         if (k < obj->nexternals &&
-            !strcmp(string(obj->external_names, nss,
-                           get_le32(obj->externals + k * ext_table.size + 4)), name))
+            !strcmp(external_name(obj, get_le32(obj->externals + k * ext_table.size + 4)), name))
             return k;
     }
     return (uint32_t)-1;
@@ -873,18 +907,22 @@ static void add_symbols(void)
 void mdebug_read_externals(struct object *obj)
 {
     const unsigned char *h = obj->mdebug;
-    uint32_t n;
+    uint32_t n, offset;
     if (!has_stamp(h))
         return;
     obj->external_names = object_read(obj, get_le32(h + ssext_table.offset),
                                       get_le32(h + ssext_table.count));
+    obj->external_names_size = (uint32_t)object_there;
     n = get_le32(h + ext_table.count) * ext_table.size;
-    /* Of the size of so many nothing is left in 32 bits. */
-    if (get_le32(h + ext_table.count) && !n)
-        object_read_error(obj);
     obj->externals = object_read(obj, get_le32(h + ext_table.offset), n);
+    offset = (uint32_t)obj->start + get_le32(h + ext_table.offset);
+    /* Of the size of so many not all is left in 32 bits, but they are looked at. */
+    if (get_le32(h + ext_table.count) > n / ext_table.size && offset < obj->file->size) {
+        n = (uint32_t)(obj->file->size - offset);
+        obj->externals = obj->file->data + offset;
+    }
     /* None that is not in the file has a name. */
-    obj->nexternals = (uint32_t)(n < obj->size ? n : obj->size) / ext_table.size;
+    obj->nexternals = (uint32_t)(n < obj->file->size ? n : obj->file->size) / ext_table.size;
 }
 
 /* Append B to OUT, and enter it as the table T with N entries in the
@@ -905,7 +943,7 @@ static int is_merged(const struct object *obj)
     unsigned i;
     for (i = 0; i < obj->nsecs && !obj->secs[i]; i++)
         ;
-    return i < obj->nsecs && obj->mdebug_index;
+    return i < obj->nsecs && obj->mdebug;
 }
 
 int mdebug_any(void)
@@ -966,8 +1004,10 @@ void mdebug_merge(struct object *obj)
         begin();
     if (is_merged(obj)) {
         warn_of_classes(obj);
+        if (is_too_large(obj))
+            fatal(0, "The debugging information of %s does not fit in memory", obj->name);
         mdebug_read(obj);
-        for (i = 0; has_stamp(obj->mdebug_all) && i < nmerged; i++) {
+        for (i = 0; i < nmerged; i++) {
             into = &merged[i];
             into->first[obj->number - 1] = count(&into->fdrs, &fdr_table);
             if (!has_stamp(obj->mdebug_all) || !has_part(obj))

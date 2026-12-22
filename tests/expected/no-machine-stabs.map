@@ -8,3 +8,6 @@ Address  Size     Align Out     In      File    Symbol
 00100010 00000008     0                         first
 00100018 00000008     0                         second
 00100020 00000000     1         <default>
+00000000 0000000c     4 .stab
+00000000 0000000c     4         <default>
+00000000 0000000c     4                 1.o

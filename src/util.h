@@ -66,6 +66,9 @@ uint32_t max_of(uint32_t a, uint32_t b);
 /* V rounded up to a multiple of ALIGN, a power of two. */
 uint32_t align_up(uint32_t v, uint32_t align);
 
+/* Whether there is a file at PATH that can be read. */
+int is_file(const char *path);
+
 /* The contents of the file at PATH, NUL-terminated, or NULL. */
 unsigned char *read_file(const char *path, size_t *len);
 /* The text of such a file, which a Ctrl-Z ends. */

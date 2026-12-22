@@ -59,7 +59,6 @@ map, list of unused functions, messages and exit status must equal those of
   unrelated bytes.
 - What damaged debugging information refers to outside its section counts as zeros.
 - Functions that take more than there is of their section may be an error.
-- Functions that take more than there is of their section may be an error.
 - Damaged input on which the original crashes or uses memory that it has not written
   may be linked, be an error or give other contents.
 

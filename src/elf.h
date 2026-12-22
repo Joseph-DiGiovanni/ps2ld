@@ -12,6 +12,9 @@
 #define EM_MIPS 8
 
 #define EHDR_SIZE 52
+/* The byte order in the header. */
+#define EI_DATA 5
+#define ELFDATA2MSB 2
 #define PHDR_SIZE 32
 #define SHDR_SIZE 40
 #define SYM_SIZE 16

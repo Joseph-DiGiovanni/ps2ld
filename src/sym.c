@@ -174,6 +174,7 @@ static struct place first_place(const struct symbol *s)
     struct object *obj = s->kind == SYM_ABSOLUTE ? NULL : s->obj;
     uint32_t value = s->value;
     unsigned i;
+    object_load_symbols(obj);
     for (i = 1; obj && s->sec && i < obj->nsyms; i++) {
         const unsigned char *p = obj->symtab + i * SYM_SIZE;
         if (object_section(obj, get_le16(p + 14)) == s->sec && p[12] >> 4 <= STB_GLOBAL &&
@@ -205,6 +206,7 @@ static void multiply_defined(const struct symbol *s, struct object *obj,
 static void warn_common(const struct symbol *s, struct object *obj)
 {
     warning_at(object_place(obj, 0, 0), 20, "Common symbol %s is multiply defined", s->name);
+    object_load_symbols(s->obj);
     warning_at(object_place(s->obj, 0, 0), 0, "...First defined in %s", s->obj->name);
 }
 
@@ -217,6 +219,7 @@ static void define(struct symbol *s, struct object *obj, const unsigned char *p)
         warn_common(s, obj);
     if (s->small && p[12] >> 4 != STB_WEAK &&
         !(sec && (sec->flags & SHF_MIPS_GPREL || (sec->slot && sec->slot->has_small)))) {
+        object_load_symbols(s->obj);
         warning_at(object_place(s->obj, 0, 0), 16,
                    "Symbol %s not defined in a small data section but could be short referenced.",
                    s->name);

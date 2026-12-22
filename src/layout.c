@@ -86,10 +86,10 @@ static int slot_matches_file(const struct slot *t, const struct object *obj)
     size_t i;
     if (!obj)
         return !t->nexclude && (!t->file || !strcmp(t->file, "*"));
-    if (t->file && !match_file(t->file, obj->path))
+    if (t->file && !match_file(t->file, obj->file->path))
         return 0;
     for (i = 0; i < t->nexclude; i++)
-        if (match_file(t->exclude[i], obj->path))
+        if (match_file(t->exclude[i], obj->file->path))
             return 0;
     return 1;
 }

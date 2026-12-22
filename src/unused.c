@@ -26,11 +26,8 @@ struct func {
     const char *name;
     unsigned index;             /* of its symbol */
     uint32_t start, size;
-    uint32_t number;            /* of its descriptor */
     uint32_t cut;               /* how much of it goes */
     int used;
-    int is_extra;               /* it is not found by an address: its section is smaller
-                                   without it, but nothing is moved */
     struct symbol *own;         /* that of its start */
 };
 
@@ -49,7 +46,7 @@ static void add_func(struct object *obj, struct insec *sec, const char *name, un
     f->obj = obj;
     f->sec = sec;
     f->name = name;
-    f->index = index;
+    f->index = object_table_symbol(obj, index);
     f->start = start;
     f->size = size;
 }
@@ -65,8 +62,6 @@ static void find_funcs(struct object *obj)
     obj->nfuncs = n;
     for (k = 0; k < n; k++) {
         add_func(obj, p[k].sec, p[k].name, (unsigned)k, p[k].start, p[k].size);
-        funcs[nfuncs - 1].number = p[k].number;
-        funcs[nfuncs - 1].is_extra = p[k].is_extra;
         /* Less than 0 if the next one is before it, in another source file. */
         funcs[nfuncs - 1].cut = k + 1 < n && p[k + 1].sec == p[k].sec ?
                                 p[k + 1].start - p[k].start : p[k].size;
@@ -168,7 +163,7 @@ static void use(const struct insec *s, uint32_t offset)
 {
     struct func *f;
     for (f = s ? s->funcs : others; f; f = f->next) {
-        if (f->is_extra || !is_in(offset, f->start, f->size))
+        if (!is_in(offset, f->start, f->size))
             continue;
         if (!f->used) {
             f->used = 1;
@@ -221,7 +216,7 @@ static void use_targets(const struct insec *s, const struct func *f)
         struct target t;
         if (f && !is_in(offset, f->start, f->size))
             continue;
-        for (g = s->funcs; g && (g->is_extra || !is_in(offset, g->start, g->size)); g = g->next)
+        for (g = s->funcs; g && !is_in(offset, g->start, g->size); g = g->next)
             ;
         if (g != f || !refers(s, i))
             continue;
@@ -290,7 +285,7 @@ size_t unused_room(const struct insec *s)
     const struct func *f;
     int64_t size = s->full_size, room = size;
     for (f = s->funcs; f; f = f->next) {
-        size -= f->used || (f->is_extra && (int32_t)f->cut > 0) ? 0 : (int32_t)f->cut;
+        size -= f->used ? 0 : (int32_t)f->cut;
         room = size > room ? size : room;
     }
     room = room < s->full_size + (int64_t)MAX_ADDED ? room : s->full_size + (int64_t)MAX_ADDED;
@@ -306,7 +301,7 @@ static uint32_t moved(const struct object *obj, uint32_t offset, int *gone)
     size_t i;
     *gone = 0;
     for (i = 0; obj->is_cut && i < obj->nfuncs; i++, f++)
-        if (f->sec && !f->used && !f->is_extra && f->start <= offset) {
+        if (f->sec && !f->used && f->start <= offset) {
             if (is_in(offset, f->start, f->cut)) {
                 by += offset - f->start;
                 *gone = 1;
@@ -330,7 +325,7 @@ int unused_is_cut(const struct object *obj, uint32_t offset)
     return gone;
 }
 
-uint32_t unused_cut(const struct insec *s, unsigned char *p)
+void unused_cut(const struct insec *s, unsigned char *p)
 {
     const struct func *f;
     unsigned char *all = NULL, *start = p;
@@ -338,7 +333,7 @@ uint32_t unused_cut(const struct insec *s, unsigned char *p)
     uint32_t gone = 0;
     /* What is moved before the start of S may come back from there. */
     for (f = s->funcs; f; f = f->next)
-        before -= !f->used && !f->is_extra && (int32_t)f->cut < 0 ? (int32_t)f->cut : 0;
+        before -= !f->used && (int32_t)f->cut < 0 ? (int32_t)f->cut : 0;
     if (before) {
         before = before < MAX_ADDED ? before : MAX_ADDED;
         all = xcalloc((size_t)(before + room), 1);
@@ -349,7 +344,7 @@ uint32_t unused_cut(const struct insec *s, unsigned char *p)
         /* What is behind it, up to END, comes from BY further on.  Both may be before the
            start of S or behind its end. */
         int64_t to = (int32_t)(f->start - gone), by = (int32_t)f->cut, end = size - by, from;
-        if (f->used || f->is_extra)
+        if (f->used)
             continue;
         to = to < -before ? -before : to;
         end = end < room ? end : room;
@@ -371,7 +366,6 @@ uint32_t unused_cut(const struct insec *s, unsigned char *p)
     if (all)
         memcpy(start, p, (size_t)room);
     free(all);
-    return (uint32_t)size;
 }
 
 /* Work out what is left of S. */
@@ -409,8 +403,7 @@ static void move_symbols(struct object *obj)
         uint32_t to;
         if (!s || (p[12] & 15) == STT_SECTION)
             continue;
-        /* Something else may have defined it, or another entry of the same name. */
-        if (y && (y->obj != obj || y->kind != SYM_SECTION || y->entry != i))
+        if (y && (y->obj != obj || y->kind != SYM_SECTION))
             y = NULL;
         for (f = y ? s->funcs : NULL; f; f = f->next)
             if (!f->used && f->start == value)
@@ -480,37 +473,17 @@ static void strip(void)
     sym_remove_marked();
 }
 
-/* By object and number. */
-static int compare_numbers(const void *a, const void *b)
-{
-    const struct func *x = *(struct func *const *)a, *y = *(struct func *const *)b;
-    if (x->obj != y->obj || x->number == y->number)
-        return (x > y) - (x < y);
-    return (x->number > y->number) - (x->number < y->number);
-}
-
-/* List the functions of each section in the order of their numbers. */
-static void link_funcs(void)
-{
-    struct func **order = xmalloc((nfuncs + 1) * sizeof *order);
-    size_t i;
-    for (i = 0; i < nfuncs; i++)
-        order[i] = &funcs[i];
-    qsort(order, nfuncs, sizeof *order, compare_numbers);
-    for (i = nfuncs; i-- > 0;) {
-        struct func **list = order[i]->sec ? &order[i]->sec->funcs : &others;
-        order[i]->next = *list;
-        *list = order[i];
-    }
-    free(order);
-}
-
 void unused_find(void)
 {
     size_t i;
     for (i = 0; i < nobjects; i++)
         find_funcs(objects[i]);
-    link_funcs();
+    /* In the order of the symbols. */
+    for (i = nfuncs; i-- > 0;) {
+        struct func **list = funcs[i].sec ? &funcs[i].sec->funcs : &others;
+        funcs[i].next = *list;
+        *list = &funcs[i];
+    }
     find_used();
     if (opt.report_unused)
         write_report();

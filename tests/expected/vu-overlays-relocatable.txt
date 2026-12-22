@@ -1,7 +1,6 @@
-status 1
+status 0
 ps2ld 2.3.7.513 @ ps2ld
 <Default Script>(15) : warning: L0026:Unable to find a similar section to ".DVP.ovlytab". Adding it to end of link.
 x.c(1) : warning: L0019:Symbol '_start' multiply defined.
 x.c(1) : warning: ...First in 0.o
 x.c(1) : warning: ...and now in 1.o.
-Unknown source file(1) : Fatal Error: The addresses of the sections depend on each other

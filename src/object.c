@@ -28,14 +28,13 @@ struct object **objects;
 size_t nobjects;
 
 struct archive {
-    const char *path;
-    const unsigned char *data;
-    size_t size;
+    struct file *file;
+    int is_library;                 /* it was named by -l */
     const unsigned char *index;     /* the offsets of the symbols' members */
     size_t nsyms;
     const char *names;              /* the symbols' names */
     size_t names_size;
-    const char *long_names;
+    char *long_names;               /* a "/" ends each until it has been used */
     size_t long_names_size;
     unsigned char *tried;           /* the symbols whose member has been wanted */
     uint32_t last;                  /* the offset of the last member taken */
@@ -52,10 +51,6 @@ static int is_separator(int c)
     return c == '/';
 #endif
 }
-
-/* The sizes of the buffer files are read through: usually, and at first after a seek. */
-#define BUFFER_SIZE 4096
-#define SMALL_BUFFER_SIZE 512
 
 char *full_path(const char *path)
 {
@@ -219,8 +214,7 @@ const char *object_string(const struct object *obj, uint32_t offset)
 
 struct insec *object_section(const struct object *obj, unsigned i)
 {
-    struct insec *s = i < obj->nsecs ? obj->secs[i] : NULL;
-    return s && s->type != SHT_STRTAB ? s : NULL;
+    return i < obj->nsecs ? obj->secs[i] : NULL;
 }
 
 /* What there is outside of the names of sections. */
@@ -246,15 +240,19 @@ const char *object_next_section_name(const struct object *obj, const char *name)
     return offset < obj->secnames_size ? obj->secnames + offset : no_name;
 }
 
+/* The place in an object that does not name its source. */
+static const struct place unknown_source = {"Unknown Source File", 1};
+
 struct place object_place(struct object *obj, const struct insec *sec, uint32_t offset)
 {
-    struct place at = {obj ? "Unknown Source File" : "Unknown source file", 1};
+    struct place at = {"Unknown source file", 1};
     unsigned i;
     if (!obj)
         return at;
-    for (i = 0; i < obj->nused; i++) {
+    at = unknown_source;
+    for (i = 0; i < obj->nsyms; i++) {
         const unsigned char *p = obj->symtab + i * SYM_SIZE;
-        if ((p[12] & 15) == STT_FILE) {
+        if ((p[12] & 15) == STT_FILE && object_symbol_counts(obj, i)) {
             at.file = object_string(obj, get_le32(p));
             break;
         }
@@ -263,93 +261,98 @@ struct place object_place(struct object *obj, const struct insec *sec, uint32_t 
     return at;
 }
 
-void object_read_error(const struct object *obj)
+/* Go to OFFSET of F.  If that is behind 2 GB reading goes on where it was. */
+static void file_seek(struct file *f, uint32_t offset)
 {
-    fatal(0, "Error reading from file %s", obj->path);
-}
-
-void object_rewind(struct object *obj)
-{
-    obj->in.next = obj->in.buffered = obj->in.chunk = 0;
-}
-
-/* Take N bytes from the stream IN of a file of SIZE bytes. */
-static void take(struct stream *in, size_t n, size_t size)
-{
-    size_t some = n < in->buffered ? n : in->buffered;
-    in->buffered -= some;
-    n -= some;
-    if (!in->chunk)
-        in->chunk = BUFFER_SIZE;
-    if (n >= in->chunk) {
-        in->next += n - n % in->chunk;
-        n %= in->chunk;
-    }
-    if (!n)
+    if (offset <= MAX_OFFSET) {
+        f->at = offset;
         return;
-    in->buffered = size - in->next < in->chunk ? size - in->next : in->chunk;
-    in->next += in->buffered;
-    in->buffered -= n;
-    in->chunk = BUFFER_SIZE;
-}
-
-const unsigned char *object_read(struct object *obj, uint32_t offset, size_t n)
-{
-    struct stream *in = &obj->in;
-    size_t size = obj->output ? obj->output->len : obj->start + obj->size, at;
-    in->buffered = 0;
-    if (in->chunk)
-        in->chunk = SMALL_BUFFER_SIZE;
-    offset += (uint32_t)obj->start;
-    if (offset <= MAX_OFFSET)
-        in->next = offset;
-    at = in->next;
-    if (n && (at > size || n > size - at))
-        object_read_error(obj);
-    if (n)
-        take(in, n, size);
-    if (obj->output && n)
-        return memcpy(xmalloc(n), obj->output->p + at, n);
-    return obj->data - obj->start + (n ? at : 0);
-}
-
-/* How much of the text P of SIZE bytes is written while its file is open: whole blocks of
-   characters, of which the end of a line is one. */
-static size_t text_written(const unsigned char *p, size_t size)
-{
-    size_t i, n = 0, end = 0;
-    for (i = 0; i < size; i++)
-        if (p[i] != '\r' && ++n % 4096 == 0)
-            end = i + 1;
-    return end;
-}
-
-void object_overwrite(const char *path, const struct buf *output)
-{
-    static struct buf all;
-    char *full = full_path(path);
-    size_t i;
-    for (i = 0; i < nobjects; i++) {
-        if (strcmp(objects[i]->path, full))
-            continue;
-        if (!output && !all.p) {
-            all.p = read_file(full, &all.len);
-            all.len = text_written(all.p, all.len);
-        }
-        objects[i]->output = output ? output : &all;
     }
-    free(full);
+    system_error = NEGATIVE_SEEK;
+    error(2, "Failed to SetFilePointer(\"%s\")", f->path);
+}
+
+size_t object_room = OWN_ROOM;
+
+/* The next SIZE bytes of F, of which those behind its end are zeros.  *THERE is how
+   many it has. */
+static const unsigned char *file_next(struct file *f, size_t size, size_t *there)
+{
+    size_t end = f->output ? f->output->len : f->size, left = f->at < end ? end - f->at : 0;
+    const unsigned char *p = (f->output ? f->output->p : f->data) + (left ? f->at : 0);
+    unsigned char *all;
+    *there = size < left ? size : left;
+    f->at += *there;
+    if (*there == size && !f->output)
+        return p;
+    if (object_room == OWN_ROOM && size >= TOO_LARGE) {
+        /* The system is not even asked for the largest. */
+        if (*there)
+            system_error = NO_ACCESS;
+        else if (size <= MOST_MEMORY)
+            system_error = NO_MEMORY;
+    } else if (*there > object_room)
+        system_error = NO_ACCESS;
+    all = xcalloc(size, 1);
+    if (*there)
+        memcpy(all, p, *there);
+    return all;
+}
+
+static void read_error(const struct file *f)
+{
+    error(1, "ReadFile() failed when reading from \"%s\"", f->path);
+    error_of_system();
+}
+
+/* As file_next, but complain if they are not all there. */
+static const unsigned char *next_or_error(struct file *f, size_t size, size_t *there)
+{
+    const unsigned char *p = file_next(f, size, there);
+    if (*there < size)
+        read_error(f);
+    return p;
+}
+
+static const unsigned char *file_read(struct file *f, uint32_t offset, size_t size, size_t *there)
+{
+    file_seek(f, offset);
+    return next_or_error(f, size, there);
+}
+
+size_t object_there;
+
+const unsigned char *object_read(const struct object *obj, uint32_t offset, size_t size)
+{
+    return file_read(obj->file, (uint32_t)obj->start + offset, size, &object_there);
 }
 
 /* The bytes of the section with header SH. */
-static const unsigned char *contents(struct object *obj, const unsigned char *sh)
+static const unsigned char *contents(const struct object *obj, const unsigned char *sh)
 {
     return object_read(obj, get_le32(sh + 16), get_le32(sh + 20));
 }
 
+int object_is_empty(const struct insec *s)
+{
+    uint32_t type;
+    if (!s->obj || s->type != SHT_STRTAB)
+        return 0;
+    type = get_le32(s->obj->headers + s->index * SHDR_SIZE + 4);
+    return type != SHT_STRTAB && type != SHT_PROGBITS && type != SHT_DVP_OVERLAY_TABLE;
+}
+
+const unsigned char *object_no_contents(const struct insec *s)
+{
+    system_error = NO_ACCESS;
+    read_error(s->obj->file);
+    return xcalloc(get_le32(s->obj->headers + s->index * SHDR_SIZE + 20), 1);
+}
+
 const unsigned char *object_contents(const struct insec *s)
 {
-    return contents(s->obj, s->obj->headers + s->index * SHDR_SIZE);
+    const unsigned char *sh = s->obj->headers + s->index * SHDR_SIZE;
+    return object_is_empty(s) ? xcalloc(get_le32(sh + 20), 1) : contents(s->obj, sh);
 }
 
 /* The *SIZE bytes of strings at S.  The last one is ended if it is not. */
@@ -358,7 +361,7 @@ static const char *end_strings(const char *s, size_t *size)
     return *size && s[*size - 1] ? xstrndup(s, (*size)++) : s;
 }
 
-static const char *string_table(struct object *obj, const unsigned char *sh, size_t *size)
+static const char *string_table(const struct object *obj, const unsigned char *sh, size_t *size)
 {
     const char *s = (const char *)contents(obj, sh);
     *size = get_le32(sh + 20);
@@ -383,25 +386,6 @@ const char *object_linked_strings(const struct insec *s, const unsigned char *p,
            string_table(s->obj, s->obj->headers + link * SHDR_SIZE, size) : "";
 }
 
-static int is_stab(const struct insec *s)
-{
-    return !strcmp(s->name, ".stab");
-}
-
-static struct insec *new_section(struct object *obj, unsigned i, uint32_t type, uint32_t flags)
-{
-    const unsigned char *sh = obj->headers + i * SHDR_SIZE;
-    struct insec *s = xcalloc(1, sizeof *s);
-    s->obj = obj;
-    s->index = i;
-    s->name = object_section_name(obj, i);
-    s->type = type;
-    s->flags = flags;
-    s->size = get_le32(sh + 20);
-    s->align = get_le32(sh + 32);
-    return s;
-}
-
 /* Whether NAME is a section of which only the first is linked, */
 static int is_once(const char *name)
 {
@@ -420,27 +404,65 @@ static int is_repeated(const char *name)
     return 0;
 }
 
-/* Whether a section is a comment, which is not linked without -comment. */
-static int is_unwanted(uint32_t type, const char *name)
+/* Whether a section of OBJ is a comment, which is not linked without -comment. */
+static int is_unwanted(const struct object *obj, uint32_t type, const char *name)
 {
-    return !opt.keep_comment && !strcmp(name, ".comment") &&
+    return obj->has_machine && !opt.keep_comment && !strcmp(name, ".comment") &&
            (type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_DVP_OVERLAY_TABLE);
 }
 
-static void add_section(struct object *obj, unsigned i, const unsigned char *sh, const char *name)
+static struct insec *new_section(struct object *obj, unsigned i, uint32_t type, uint32_t flags)
 {
-    struct insec *s;
+    const unsigned char *sh = obj->headers + i * SHDR_SIZE;
+    struct insec *s = xcalloc(1, sizeof *s);
+    s->obj = obj;
+    s->index = i;
+    s->name = object_section_name(obj, i);
+    s->type = type;
+    s->flags = flags;
+    s->is_code = (get_le32(obj->headers + i * SHDR_SIZE + 8) & SHF_EXECINSTR) != 0;
+    s->size = get_le32(sh + 20);
+    s->align = get_le32(sh + 32);
+    return s;
+}
+
+/* What takes the place of one that OBJ does not have.  Its alignment of 0 is an error later. */
+static struct insec *no_section(struct object *obj)
+{
+    struct insec *s = xcalloc(1, sizeof *s);
+    s->obj = obj;
+    s->name = no_name;
+    s->type = SHT_STRTAB;
+    return s;
+}
+
+/* Whether S has stabs.  Those of an object for no machine are like any other section. */
+static int is_stab(const struct insec *s)
+{
+    return s->obj->has_machine && !strcmp(s->name, ".stab");
+}
+
+/* Place the section I of OBJ if it is one that is linked, but for the overlays of the
+   vector units and register information. */
+static void add_section(struct object *obj, unsigned i)
+{
+    const unsigned char *sh = obj->headers + i * SHDR_SIZE;
+    const char *name = object_section_name(obj, i);
     uint32_t type = get_le32(sh + 4);
     unsigned link = section_link(sh);
-    int is_linked = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_DVP_OVERLAY_TABLE ||
-                    type == SHT_DVP_OVERLAY || type == SHT_MIPS_REGINFO;
-    if (!is_linked && strcmp(name, ".stab"))
+    int is_linked = type == SHT_PROGBITS || type == SHT_NOBITS ||
+                    (obj->has_machine && (type == SHT_DVP_OVERLAY_TABLE ||
+                                          type == SHT_DVP_OVERLAY || type == SHT_MIPS_REGINFO));
+    int is_merged;
+    struct insec *s;
+    if (!is_linked && (strcmp(name, ".stab") || !obj->has_machine))
         return;
     if (is_repeated(name))
         return;
-    if (is_unwanted(type, name))
+    if (is_unwanted(obj, type, name))
         return;
-    s = new_section(obj, i, type, get_le32(sh + 8) & SHF_KNOWN);
+    s = new_section(obj, i, type, get_le32(sh + 8) &
+                                  (obj->has_machine ? SHF_KNOWN : SHF_KNOWN & ~SHF_MIPS_GPREL));
     /* Stabs of any type are merged if there are any that are linked. */
     if (is_stab(s)) {
         obj->stabs = grow(obj->stabs, obj->nstabs, sizeof *obj->stabs);
@@ -448,11 +470,29 @@ static void add_section(struct object *obj, unsigned i, const unsigned char *sh,
     }
     if (!is_linked)
         return;
-    obj->secs[i] = s;
-    if (type == SHT_DVP_OVERLAY_TABLE && link && link < obj->nsecs) {
-        s->names = new_section(obj, link, SHT_STRTAB, 0);
-        if (link != i)
+    /* Those that the script does not take are no section that a symbol can be in. */
+    is_merged = is_stab(s) && type != SHT_DVP_OVERLAY && type != SHT_MIPS_REGINFO &&
+                !layout_has_slot(s);
+    if (!is_merged) {
+        s->other = obj->secs[i];
+        obj->secs[i] = s;
+    }
+    if (type == SHT_DVP_OVERLAY_TABLE && get_le32(sh + 24)) {
+        s->names = link < obj->nsecs ? new_section(obj, link, SHT_STRTAB, 0) : no_section(obj);
+        if (link == i) {
+            s->names->other = s->other;
+            s->other = s->names;
+        } else if (link < obj->nsecs) {
+            s->names->other = obj->secs[link];
             obj->secs[link] = s->names;
+        }
+    }
+    if (is_merged) {
+        stabs_wanted = 1;
+        if (s->names)
+            layout_place(s->names);
+    } else if (type != SHT_DVP_OVERLAY && type != SHT_MIPS_REGINFO) {
+        layout_place(s);
     }
 }
 
@@ -461,14 +501,6 @@ static unsigned count_entries(const unsigned char *sh, unsigned size)
 {
     uint32_t entsize = get_le32(sh + 36);
     return get_le32(sh + 20) / (entsize ? entsize : size);
-}
-
-/* The number of relocations in the table with header SH of OBJ.  If that says that they are
-   smaller there are more of them, which are zeros. */
-static size_t count_relocs(const struct object *obj, const unsigned char *sh)
-{
-    size_t n = count_entries(sh, REL_SIZE), there = get_le32(sh + 20) / REL_SIZE;
-    return n < there || get_le32(sh + 20) <= obj->size ? n : there;
 }
 
 /* Count the symbols of OBJ that its table with the header SH says it has. */
@@ -481,12 +513,18 @@ static void count_used(struct object *obj, const unsigned char *sh)
 
 /* The table of symbols of OBJ with the header SH, whose number goes to N.  A part of one at
    its end goes on in zeros. */
-static const unsigned char *symbol_table(struct object *obj, const unsigned char *sh, unsigned *n)
+static const unsigned char *symbol_table(const struct object *obj, const unsigned char *sh,
+                                         unsigned *n)
 {
     const unsigned char *p = contents(obj, sh);
     uint32_t size = get_le32(sh + 20);
     *n = size / SYM_SIZE;
-    return size % SYM_SIZE ? memcpy(xcalloc((size_t)++*n, SYM_SIZE), p, size) : p;
+    /* Of those that are not in the file one is enough. */
+    if (*n > obj->file->size / SYM_SIZE)
+        *n = (unsigned)(obj->file->size / SYM_SIZE + 1);
+    else if (size % SYM_SIZE)
+        p = memcpy(xcalloc((size_t)++*n, SYM_SIZE), p, size);
+    return p;
 }
 
 /* Take the section I of OBJ as its table of symbols. */
@@ -499,6 +537,24 @@ static void read_symtab(struct object *obj, unsigned i)
     obj->strsize = 0;
     if (link < obj->nsecs)
         obj->strtab = string_table(obj, obj->headers + link * SHDR_SIZE, &obj->strsize);
+}
+
+/* More relocations than messages about them can be written. */
+#define MAX_RELOCS 0x1000000
+
+/* The number of relocations of OBJ with the header SH, whatever size that says they have.
+   Of too many that are not in the file one is enough. */
+static size_t table_relocs(const struct object *obj, const unsigned char *sh)
+{
+    size_t n = get_le32(sh + 20) / REL_SIZE, most = obj->file->size / REL_SIZE + 1;
+    return n < most || n <= MAX_RELOCS ? n : most;
+}
+
+/* The number of those that are in the table with the header SH. */
+static size_t count_relocs(const struct object *obj, const unsigned char *sh)
+{
+    size_t n = count_entries(sh, REL_SIZE), there = table_relocs(obj, sh);
+    return n < there ? n : there;
 }
 
 /* Append the first N symbols of OTHER, which are from the table in the section I, to those of
@@ -536,22 +592,69 @@ static void add_symtab(struct object *obj, unsigned i)
     struct object other = *obj;
     read_symtab(&other, i);
     count_used(&other, obj->headers + i * SHDR_SIZE);
-    obj->in = other.in;
     append_symbols(obj, &other, i, other.nsyms);
     obj->symused[i] = other.nused;
 }
 
 /* Take the section I of OBJ, which is no table of symbols by its type, as one for the
-   relocations that are linked to it.  It defines nothing. */
+   relocations that are linked to it.  It defines nothing.  The strings may be those that are
+   there already. */
 static void add_linked(struct object *obj, unsigned i)
 {
+    const unsigned char *sh = obj->headers + i * SHDR_SIZE;
     const unsigned before = obj->nsyms;
     struct object other = *obj;
-    read_symtab(&other, i);
-    obj->in = other.in;
+    if (!opt.no_keep_memory &&
+        section_link(sh) == section_link(obj->headers + obj->symtab_index * SHDR_SIZE))
+        other.symtab = symbol_table(obj, sh, &other.nsyms);
+    else
+        read_symtab(&other, i);
     append_symbols(obj, &other, i, other.nsyms);
     obj->globals = xrealloc(obj->globals, ((size_t)obj->nsyms + 1) * sizeof *obj->globals);
     memset(obj->globals + before, 0, (obj->nsyms - before) * sizeof *obj->globals);
+}
+
+void object_reread_symbols(struct object *obj)
+{
+    const unsigned char *sh = obj->headers + obj->symtab_index * SHDR_SIZE;
+    const unsigned char *symtab;
+    const char *strtab = NULL;
+    size_t strsize = 0;
+    unsigned n;
+    int loaded = obj->loaded;
+    /* Names that there is no memory for are not kept either. */
+    int no_names = obj->symtab_index && section_link(sh) < obj->nsecs &&
+                   get_le32(obj->headers + section_link(sh) * SHDR_SIZE + 20) >= TOO_LARGE;
+    obj->loaded = 0;
+    if (obj->lost && !opt.no_keep_memory)
+        contents(obj, obj->headers + obj->lost * SHDR_SIZE);
+    obj->lost = 0;
+    if ((!opt.no_keep_memory && !no_names) || !obj->symtab || loaded)
+        return;
+    symtab = opt.no_keep_memory ? symbol_table(obj, sh, &n) : obj->symtab;
+    if (section_link(sh) < obj->nsecs)
+        strtab = string_table(obj, obj->headers + section_link(sh) * SHDR_SIZE, &strsize);
+    /* They are the same unless the file has changed or has no place for them. */
+    if ((!obj->file->output && get_le32(sh + 16) <= MAX_OFFSET &&
+         (section_link(sh) >= obj->nsecs ||
+          get_le32(obj->headers + section_link(sh) * SHDR_SIZE + 16) <= MAX_OFFSET)) ||
+        obj->symbases)
+        return;
+    obj->symtab = symtab;
+    obj->strtab = strtab;
+    obj->strsize = strsize;
+}
+
+void object_load_symbols(struct object *obj)
+{
+    const struct place before = msg_place;
+    /* Those of the object that is read are there. */
+    if (!obj || obj->loaded || obj == objects[nobjects - 1])
+        return;
+    msg_place = unknown_source;
+    object_reread_symbols(obj);
+    obj->loaded = 1;
+    msg_place = before;
 }
 
 /* Read the symbols of OBJ, which are usually in one table. */
@@ -572,19 +675,11 @@ static void read_symbol_tables(struct object *obj)
     }
 }
 
-/* The section with the symbols for the relocations with the header SH.  One that there is not
-   is like the first. */
-static unsigned symbols_link(const struct object *obj, const unsigned char *sh)
-{
-    unsigned link = section_link(sh);
-    return link < obj->nsecs || !obj->symtab_index ? link : 0;
-}
-
 /* Whether the table of relocations with the header SH is for symbols of OBJ.  They are
    those from *BASE on. */
 static int has_symbols(const struct object *obj, const unsigned char *sh, unsigned *base)
 {
-    unsigned link = symbols_link(obj, sh);
+    unsigned link = section_link(sh);
     *base = 0;
     if (link == obj->symtab_index)
         return 1;
@@ -592,6 +687,27 @@ static int has_symbols(const struct object *obj, const unsigned char *sh, unsign
         return 0;
     *base = obj->symbases[link] - 1;
     return 1;
+}
+
+/* Turn round the bytes of each of the N values of SIZE bytes at P. */
+static void swap(unsigned char *p, size_t n, size_t size)
+{
+    size_t i;
+    for (; n > 0; n--, p += size)
+        for (i = 0; i < size / 2; i++) {
+            const unsigned char c = p[i];
+            p[i] = p[size - 1 - i];
+            p[size - 1 - i] = c;
+        }
+}
+
+/* A copy of the N words at P with their bytes turned round. */
+static unsigned char *swapped_words(const unsigned char *p, size_t n)
+{
+    unsigned char *to = xcalloc(n + 1, 4);
+    memcpy(to, p, n * 4);
+    swap(to, n, 4);
+    return to;
 }
 
 /* Whether the section I of OBJ is another one than its table of symbols that relocations
@@ -603,88 +719,78 @@ static int is_other_table(const struct object *obj, unsigned i)
            get_le32(sh + 4) != SHT_SYMTAB;
 }
 
-/* The relocations with the header SH, which are P in the file, with the numbers that their
-   symbols have in OBJ. */
-static const unsigned char *relocations(struct object *obj, const unsigned char *sh,
-                                        const unsigned char *p)
+/* Read the symbols for the relocations with the header SH.  Without a table of symbols OBJ
+   has those that the first of its relocations name. */
+static void read_symbols_for(struct object *obj, const unsigned char *sh)
 {
-    unsigned char *all;
-    size_t i, n = count_relocs(obj, sh), there = get_le32(sh + 20) / REL_SIZE;
-    unsigned base, link = symbols_link(obj, sh);
-    if (is_other_table(obj, link) &&
-        (opt.no_keep_memory || !obj->symbases || !obj->symbases[link]))
+    const unsigned link = section_link(sh);
+    if (!obj->symtab_index && link < obj->nsecs) {
+        read_symtab(obj, link);
+        sym_add_object(obj);
+    } else if (!is_other_table(obj, link)) {
+        object_reread_symbols(obj);
+    } else if (opt.no_keep_memory || !obj->symbases || !obj->symbases[link]) {
         add_linked(obj, link);
-    if (!has_symbols(obj, sh, &base))
-        base = 0;
-    if (!base && n <= there)
+    }
+}
+
+/* Read the relocations with the header SH, whose symbols are numbered as those of
+   OBJ are, and these as well if they are READ_FIRST or not. */
+static const unsigned char *relocations(struct object *obj, const unsigned char *sh,
+                                        int read_first)
+{
+    const unsigned char *p;
+    unsigned char *all;
+    size_t i, n = table_relocs(obj, sh);
+    unsigned base;
+    if (read_first)
+        read_symbols_for(obj, sh);
+    p = contents(obj, sh);
+    if (!read_first)
+        read_symbols_for(obj, sh);
+    if (obj->big_endian)
+        p = swapped_words(p, n * (REL_SIZE / 4));
+    if (!has_symbols(obj, sh, &base) || !base)
         return p;
     all = xcalloc(n + 1, REL_SIZE);
-    memcpy(all, p, (n < there ? n : there) * REL_SIZE);
-    for (i = 0; base && i < n; i++)
+    memcpy(all, p, n * REL_SIZE);
+    for (i = 0; i < n; i++)
         put_le32(all + i * REL_SIZE + 4, get_le32(all + i * REL_SIZE + 4) + (base << 8));
     return all;
 }
 
-/* Add the relocations at P with the header SH to those of the section S they are for.
-   They are as they are needed but for odd ones: a second table for the same
-   section, and one for other symbols than those of the object, which means
-   none. */
-static void add_relocs(struct insec *s, const unsigned char *sh, const unsigned char *p)
+/* Give the section S its relocations, which are at P with the header SH, whatever size
+   that says they have.  They are as they are needed but for those with other symbols than
+   those of the object, which means none. */
+static void set_relocs(struct insec *s, const unsigned char *sh, const unsigned char *p)
 {
     unsigned char *all;
-    size_t n = count_relocs(s->obj, sh), i;
+    size_t n = table_relocs(s->obj, sh), i;
     unsigned base;
-    int known = has_symbols(s->obj, sh, &base);
-    if (!s->nrel && known) {
-        s->rel = p;
-        s->nrel = n;
+    s->rel = p;
+    s->nrel = n;
+    if (has_symbols(s->obj, sh, &base))
         return;
-    }
-    all = xcalloc(s->nrel + n, REL_SIZE);
-    if (s->nrel)
-        memcpy(all, s->rel, s->nrel * REL_SIZE);
+    all = xcalloc(n, REL_SIZE);
     if (n)
-        memcpy(all + s->nrel * REL_SIZE, p, n * REL_SIZE);
-    if (!known)
-        for (i = 0; i < n; i++)
-            put_le32(all + (s->nrel + i) * REL_SIZE + 4,
-                     get_le32(all + (s->nrel + i) * REL_SIZE + 4) | 0xffffff00);
+        memcpy(all, p, n * REL_SIZE);
+    for (i = 0; i < n; i++)
+        put_le32(all + i * REL_SIZE + 4, get_le32(all + i * REL_SIZE + 4) | 0xffffff00);
     s->rel = all;
-    s->nrel += n;
 }
 
-/* Read the symbols of OBJ again and then their strings, which count instead of those it
-   had, or only those in the section ONLY if that is not 0.  SEPARATE says that the file is
-   opened again for each. */
-static void read_symbols_again(struct object *obj, unsigned only, int separate)
+int object_has_symtab(const struct object *obj)
 {
-    const unsigned char *sh = obj->headers + obj->symtab_index * SHDR_SIZE, *symtab = obj->symtab;
-    const unsigned link = section_link(sh);
-    const char *strtab = only ? obj->strtab : NULL;
-    size_t strsize = only ? obj->strsize : 0;
-    unsigned n;
-    if (separate && (!only || only == obj->symtab_index))
-        object_rewind(obj);
-    if (!only || only == obj->symtab_index)
-        symtab = symbol_table(obj, sh, &n);
-    if (separate && (!only || only == link))
-        object_rewind(obj);
-    if (link < obj->nsecs && (!only || only == link))
-        strtab = string_table(obj, obj->headers + link * SHDR_SIZE, &strsize);
-    /* Those that have been changed on the way stay. */
-    if (obj->symbases || obj->given_symtab)
-        return;
-    obj->symtab = symtab;
-    obj->strtab = strtab;
-    obj->strsize = strsize;
+    return obj->symtab_index &&
+           get_le32(obj->headers + obj->symtab_index * SHDR_SIZE + 4) == SHT_SYMTAB;
 }
 
-unsigned object_count_symtabs(const struct object *obj)
+void object_read_relocs(struct insec *s)
 {
-    unsigned i, n = 0;
-    for (i = 0; i < obj->nsecs; i++)
-        n += get_le32(obj->headers + i * SHDR_SIZE + 4) == SHT_SYMTAB;
-    return n;
+    if (s->rel_index) {
+        const unsigned char *sh = s->obj->headers + s->rel_index * SHDR_SIZE;
+        set_relocs(s, sh, relocations(s->obj, sh, 1));
+    }
 }
 
 /* The section with the table of the symbol SYM of OBJ, or 0 if that is the first one. */
@@ -721,30 +827,6 @@ unsigned object_own_symbol(const struct object *obj, unsigned sym)
            object_table_symbol(obj, sym) : sym;
 }
 
-void object_reread_symbols(struct object *obj)
-{
-    /* That of another type is only one for its relocations. */
-    if (!object_count_symtabs(obj))
-        return;
-    if (opt.no_keep_memory || obj->lost)
-        read_symbols_again(obj, opt.no_keep_memory ? 0 : obj->lost, 1);
-}
-
-void object_read_relocs(struct insec *s)
-{
-    size_t i;
-    s->nrel = 0;
-    if (!s->ends)
-        s->ends = xcalloc(s->ntables + 1, sizeof *s->ends);
-    for (i = 0; i < s->ntables; i++) {
-        const unsigned char *sh = s->obj->headers + s->tables[i] * SHDR_SIZE;
-        add_relocs(s, sh, relocations(s->obj, sh, contents(s->obj, sh)));
-        s->ends[i] = s->nrel;
-        if (opt.no_keep_memory && !is_other_table(s->obj, symbols_link(s->obj, sh)))
-            read_symbols_again(s->obj, 0, 0);
-    }
-}
-
 /* Read the register information S. */
 static void read_reginfo(struct insec *s)
 {
@@ -758,18 +840,9 @@ static void read_reginfo(struct insec *s)
 static void place_sections(struct object *obj)
 {
     unsigned i;
-    for (i = 0; i < obj->nsecs; i++) {
-        struct insec *s = obj->secs[i];
-        if (!s || s->type == SHT_MIPS_REGINFO || s->type == SHT_DVP_OVERLAY)
-            continue;
-        if (is_stab(s) && !layout_has_slot(s)) {
-            /* Those that are merged are no section that a symbol can be in. */
-            stabs_wanted = 1;
-            obj->secs[i] = NULL;
-        } else {
-            layout_place(s);
-        }
-    }
+    obj->secs = xcalloc(obj->nsecs, sizeof *obj->secs);
+    for (i = 0; i < obj->nsecs; i++)
+        add_section(obj, i);
     for (i = 0; i < obj->nsecs; i++)
         if (obj->secs[i] && obj->secs[i]->type == SHT_DVP_OVERLAY)
             layout_place(obj->secs[i]);
@@ -791,14 +864,14 @@ static void trace(const char *path)
         printf("%s\n", path);
 }
 
-/* The section I of OBJ, or NULL if that has no relocations of its own. */
-static struct insec *relocated_section(const struct object *obj, unsigned i)
+/* The section I of OBJ if it is one of stabs, or NULL. */
+static struct insec *stab_section(const struct object *obj, unsigned i)
 {
     size_t k;
     for (k = 0; k < obj->nstabs; k++)
         if (obj->stabs[k]->index == i)
             return obj->stabs[k];
-    return object_section(obj, i);
+    return NULL;
 }
 
 /* Whether the section I of OBJ is a comment or one that another object has as well. */
@@ -808,16 +881,18 @@ static int is_left(const struct object *obj, unsigned i)
     if (i >= obj->nsecs)
         return 0;
     name = object_section_name(obj, i);
-    return is_unwanted(get_le32(obj->headers + i * SHDR_SIZE + 4), name) ||
+    return is_unwanted(obj, get_le32(obj->headers + i * SHDR_SIZE + 4), name) ||
            (is_once(name) && !object_section(obj, i));
 }
 
-/* What counts of the number of the section that relocations are for: pointers to sections have
-   32 bits. */
-#define SECTION_BITS 0x3fffffff
+/* Whether the section I of OBJ is its table of symbols or that of their strings. */
+static int is_symbols(const struct object *obj, unsigned i)
+{
+    return obj->symtab_index && (i == obj->symtab_index ||
+           i == section_link(obj->headers + obj->symtab_index * SHDR_SIZE));
+}
 
-/* Read the global symbols of OBJ and then its tables of relocations.  Without a table of
-   symbols it has those that its relocations name, which are read with the first of these. */
+/* Read the global symbols of OBJ and then its tables of relocations. */
 static void read_relocs(struct object *obj)
 {
     unsigned i, n = obj->nsecs, base;
@@ -828,59 +903,65 @@ static void read_relocs(struct object *obj)
         mdebug_read(obj);
     for (i = 0; i < n; i++) {
         const unsigned char *s = obj->headers + i * SHDR_SIZE, *rel;
-        const unsigned info = get_le32(s + 28), index = info & SECTION_BITS;
-        struct insec *to = relocated_section(obj, index);
-        size_t first = to ? to->nrel : 0;
+        struct insec *first = object_section(obj, get_le32(s + 28)), *to;
+        struct insec *stab = stab_section(obj, get_le32(s + 28));
         if (get_le32(s + 4) != SHT_REL || is_left(obj, get_le32(s + 28)))
             continue;
-        rel = contents(obj, s);
-        if (!obj->symtab_index && section_link(s) < n) {
-            /* They find theirs even if it does not look like one. */
-            read_symtab(obj, section_link(s));
-            sym_add_object(obj);
-        }
-        rel = relocations(obj, s, rel);
-        if (opt.no_keep_memory && !is_other_table(obj, symbols_link(obj, s)))
-            read_symbols_again(obj, 0, 0);
-        if (to) {
-            /* A larger number is not found again when the section is relocated. */
-            if (info == index) {
-                to->tables = grow(to->tables, to->ntables, sizeof *to->tables);
-                to->tables[to->ntables++] = i;
-            }
-            add_relocs(to, s, rel);
+        rel = relocations(obj, s, 0);
+        /* Relocations take the place of what they are for. */
+        obj->lost = is_symbols(obj, get_le32(s + 28)) ? get_le32(s + 28) : 0;
+        /* The last table for a section is the one that counts. */
+        for (to = first; to; to = to->other) {
+            to->rel_index = i;
+            set_relocs(to, s, rel);
             if (unused_counts(to))
                 to->data = object_contents(to);
         }
-        /* Relocating them takes the place of what was read of them. */
-        obj->lost = obj->symtab_index && (index == obj->symtab_index ||
-                                          index == section_link(obj->headers +
-                                                       obj->symtab_index * SHDR_SIZE)) ? index : 0;
+        if (stab) {
+            stab->rel_index = i;
+            set_relocs(stab, s, rel);
+        }
         /* Those for sections that are not linked count, too. */
         if (has_symbols(obj, s, &base))
             sym_add_references(obj, rel, count_relocs(obj, s));
-        if (to && to == object_section(obj, index))
-            unused_check(to, first);
+        if (first)
+            unused_check(first, 0);
     }
     if (!obj->globals)
         sym_add_object(obj);
 }
 
+/* The symbolic header of OBJ at OFFSET.  What the file does not have of it is as in the
+   one read before. */
+static const unsigned char *read_mdebug_header(const struct object *obj, uint32_t offset)
+{
+    static unsigned char header[MDEBUG_HEADER_SIZE];
+    const unsigned char *p = object_read(obj, offset, sizeof header);
+    if (object_there)
+        memcpy(header, p, object_there);
+    return memcpy(xmalloc(sizeof header), header, sizeof header);
+}
+
 /* Read the tables of OBJ once its sections have been placed. */
 static void read_tables(struct object *obj)
 {
+    static const unsigned char none[MDEBUG_HEADER_SIZE];
     unsigned i, n = obj->nsecs;
     read_symbol_tables(obj);
     for (i = 0; i < n; i++) {
         const unsigned char *s = obj->headers + i * SHDR_SIZE;
-        if (get_le32(s + 4) != SHT_MIPS_DEBUG)
+        if (get_le32(s + 4) != SHT_MIPS_DEBUG || !obj->has_machine)
             continue;
         obj->mdebug_index = i;
         obj->mdebug_named = !strcmp(object_section_name(obj, i), ".mdebug");
-        /* What it tells about symbols does not count without a table of them. */
-        if (opt.strip_all || opt.strip_debug || !obj->symtab_index)
+        if (opt.strip_all || opt.strip_debug)
             continue;
-        obj->mdebug = object_read(obj, get_le32(s + 16), MDEBUG_HEADER_SIZE);
+        if (!obj->symtab_index) {
+            /* Without symbols it is not looked at before it is merged. */
+            obj->mdebug = none;
+            continue;
+        }
+        obj->mdebug = read_mdebug_header(obj, get_le32(s + 16));
         mdebug_read_externals(obj);
     }
     read_relocs(obj);
@@ -888,16 +969,14 @@ static void read_tables(struct object *obj)
 
 static void read_object(struct object *obj)
 {
-    unsigned i;
-    object_rewind(obj);
-    obj->secs = xcalloc(obj->nsecs, sizeof *obj->secs);
-    for (i = 0; i < obj->nsecs; i++)
-        add_section(obj, i, obj->headers + i * SHDR_SIZE, object_section_name(obj, i));
     place_sections(obj);
     read_tables(obj);
 }
 
 int input_symbols;
+
+/* What tells whether a file is an archive. */
+#define FILE_MAGIC_SIZE 8
 
 /* Whether the SIZE bytes at P are an object. */
 static int is_object(const unsigned char *p, size_t size)
@@ -909,34 +988,54 @@ static int is_object(const unsigned char *p, size_t size)
             (get_le16(p + 18) == EM_MIPS || get_le16(p + 18) == EM_NONE) && get_le32(p + 20) == 1);
 }
 
-/* The object that is the SIZE bytes at DATA, with no more than its section headers
-   read, or NULL if they are none. */
-static struct object *open_object(const char *path, const char *member,
-                                  const unsigned char *data, size_t size, size_t start)
+/* The object at START of F, with no more than its section headers read, or NULL if there
+   is none. */
+static struct object *open_headers(struct file *f, uint32_t start, const char *member, size_t need)
 {
     struct object *obj;
+    const unsigned char *h;
     uint32_t shoff;
-    unsigned shstrndx;
-    if (!is_object(data, size))
+    unsigned char header[EHDR_SIZE];
+    size_t there;
+    file_seek(f, start);
+    if (f->at >= f->size || f->size - f->at < need)
+        read_error(f);
+    file_next(f, FILE_MAGIC_SIZE, &there);
+    file_seek(f, start);
+    h = file_next(f, EHDR_SIZE, &there);
+    if (!is_object(h, there))
         return NULL;
     obj = xcalloc(1, sizeof *obj);
-    obj->path = path;
-    obj->member = member;
-    obj->name = member ? xasprintf("%s(%s)", path, member) : path;
-    obj->data = data;
-    obj->size = size;
+    obj->big_endian = h[EI_DATA] == ELFDATA2MSB;
+    if (obj->big_endian) {
+        memcpy(header, h, EHDR_SIZE);
+        swap(header + 16, 2, 2);
+        swap(header + 20, 5, 4);
+        swap(header + 40, 6, 2);
+        h = header;
+    }
+    obj->file = f;
     obj->start = start;
-    shoff = get_le32(data + 32);
-    obj->nsecs = get_le16(data + 48);
-    /* The file has been read before to see what it is. */
-    obj->in.chunk = SMALL_BUFFER_SIZE;
+    obj->member = member;
+    obj->name = member ? xasprintf("%s(%s)", f->path, member) : f->path;
+    shoff = get_le32(h + 32);
+    obj->names_index = get_le16(h + 50);
+    obj->nsecs = get_le16(h + 48);
     /* One for no machine is linked but does not count. */
-    input_symbols |= get_le16(data + 18) == EM_MIPS;
-    object_read(obj, 0, EHDR_SIZE);
+    obj->has_machine = get_le16(h + 18) == EM_MIPS;
+    input_symbols |= obj->has_machine;
     obj->headers = object_read(obj, shoff, obj->nsecs * SHDR_SIZE);
-    shstrndx = get_le16(data + 50);
-    if (shstrndx < obj->nsecs)
-        obj->secnames = string_table(obj, obj->headers + shstrndx * SHDR_SIZE,
+    if (obj->big_endian)
+        obj->headers = swapped_words(obj->headers, obj->nsecs * (SHDR_SIZE / 4));
+    return obj;
+}
+
+/* The same with the names of its sections. */
+static struct object *open_object(struct file *f, uint32_t start, const char *member, size_t need)
+{
+    struct object *obj = open_headers(f, start, member, need);
+    if (obj && obj->names_index < obj->nsecs)
+        obj->secnames = string_table(obj, obj->headers + obj->names_index * SHDR_SIZE,
                                      &obj->secnames_size);
     return obj;
 }
@@ -951,7 +1050,11 @@ static void add_object(struct object *obj)
 
 void input_own(const char *name, unsigned char *data, size_t size)
 {
-    add_object(open_object(name, NULL, data, size, 0));
+    struct file *f = xcalloc(1, sizeof *f);
+    f->path = name;
+    f->data = data;
+    f->size = size;
+    add_object(open_object(f, 0, NULL, 0));
 }
 
 #define AR_MAGIC "!<arch>\n"
@@ -961,17 +1064,29 @@ void input_own(const char *name, unsigned char *data, size_t size)
 /* The offset of a symbol of no member. */
 #define NO_MEMBER 0xffffffff
 
-NORETURN static void archive_error(const struct archive *a)
+/* The headers of the last members taken share memory: those of libraries named by -l are
+   LIBRARY_HEADER bytes behind the others. */
+#define LIBRARY_HEADER 8
+static char last_headers[LIBRARY_HEADER + AR_HEADER] = {[LIBRARY_HEADER] = 16};
+
+static char *last_header(const struct archive *a)
 {
-    fatal(0, "Error reading from file %s", a->path);
+    return last_headers + (a->is_library ? LIBRARY_HEADER : 0);
 }
 
 /* The header of the member at OFFSET, or NULL if there is no more of the archive. */
 static const char *member_header(const struct archive *a, size_t offset)
 {
-    if (offset >= a->size || a->size - offset <= AR_HEADER)
+    if (offset >= a->file->size || a->file->size - offset <= AR_HEADER)
         return NULL;
-    return (const char *)a->data + offset;
+    return (const char *)a->file->data + offset;
+}
+
+/* The contents of the member with the header H. */
+static const char *member_contents(const struct archive *a, const char *h, size_t size)
+{
+    size_t there, at = (size_t)((const unsigned char *)h - a->file->data) + AR_HEADER;
+    return (const char *)file_read(a->file, (uint32_t)at, size, &there);
 }
 
 /* The size that the header H of a member tells. */
@@ -990,27 +1105,6 @@ static uint32_t get_be32(const unsigned char *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-static struct archive *new_archive(const char *path, const unsigned char *data, size_t size)
-{
-    struct archive *a = xcalloc(1, sizeof *a);
-    a->path = path;
-    a->data = data;
-    a->size = size;
-    return a;
-}
-
-/* Find the member of A whose name begins with NAME. */
-static const char *find_member(const struct archive *a, const char *name)
-{
-    size_t at = AR_FIRST;
-    const char *h;
-    while ((h = member_header(a, at)) != NULL && strncmp(h, name, strlen(name)))
-        at += AR_HEADER + align_up(member_size(h), 2);
-    if (h && member_size(h) > a->size - at - AR_HEADER)
-        archive_error(a);
-    return h;
-}
-
 /* Make the index of A, which has none, from the symbols of its members. */
 static void make_index(struct archive *a)
 {
@@ -1019,8 +1113,7 @@ static void make_index(struct archive *a)
     const char *h;
     for (at = AR_FIRST; (h = member_header(a, at)) != NULL;
          at += AR_HEADER + align_up(member_size(h), 2)) {
-        struct object *obj = open_object(a->path, NULL, (const unsigned char *)h + AR_HEADER,
-                                         a->size - at - AR_HEADER, at + AR_HEADER);
+        struct object *obj = open_headers(a->file, (uint32_t)at + AR_HEADER, NULL, EHDR_SIZE);
         unsigned i;
         if (!obj)
             continue;
@@ -1042,14 +1135,16 @@ static void make_index(struct archive *a)
 
 static void read_index(struct archive *a)
 {
-    const char *h = find_member(a, "/ ");
-    size_t n;
+    size_t at = AR_FIRST, n;
+    const char *h;
+    while ((h = member_header(a, at)) != NULL && strncmp(h, "/ ", 2))
+        at += AR_HEADER + align_up(member_size(h), 2);
     if (!h) {
         make_index(a);
         return;
     }
     n = member_size(h);
-    a->index = (const unsigned char *)h + AR_HEADER + 4;
+    a->index = (const unsigned char *)member_contents(a, h, n) + 4;
     if (n < 4)
         return;
     a->nsyms = get_be32(a->index - 4);
@@ -1065,17 +1160,28 @@ static void read_index(struct archive *a)
 
 static void read_long_names(struct archive *a)
 {
-    const char *h = find_member(a, "//");
-    if (!h)
-        fatal(54, "Could not find required string table in library %s", a->path);
-    a->long_names = h + AR_HEADER;
+    size_t at = AR_FIRST, there;
+    const char *h;
+    for (;;) {
+        if (at >= a->file->size)
+            fatal(54, "Could not find required string table in library %s", a->file->path);
+        h = (const char *)file_read(a->file, (uint32_t)at, AR_HEADER, &there);
+        if (!strncmp(h, "//", 2))
+            break;
+        at += AR_HEADER + align_up(member_size(h), 2);
+    }
     a->long_names_size = member_size(h);
+    a->long_names = xmalloc(a->long_names_size + 1);
+    memcpy(a->long_names, file_read(a->file, (uint32_t)at + AR_HEADER, a->long_names_size, &there),
+           a->long_names_size);
+    a->long_names[a->long_names_size] = 0;
 }
 
-/* The name of the member with the header H, which a "/" ends, or else a blank. */
-static char *member_name(struct archive *a, const char *h)
+/* The name of the member whose header has been read, which a "/" ends, or else a
+   blank. */
+static char *member_name(struct archive *a)
 {
-    const char *p = h, *end;
+    char *p = last_header(a), *end;
     size_t n, max = AR_HEADER;
     if (*p == '/') {
         size_t at = strtoul(p + 1, NULL, 10);
@@ -1091,9 +1197,11 @@ static char *member_name(struct archive *a, const char *h)
         end = memchr(p, ' ', n);
     if (end)
         n = (size_t)(end - p);
+    if (end)
+        *end = 0;
     else
         error(52, "Error reading lib. Expected a \"/\" char in module name \"%.*s\" in lib %s",
-              (int)n, p, a->path);
+              (int)n, p, a->file->path);
     return xstrndup(p, n);
 }
 
@@ -1101,21 +1209,22 @@ static char *member_name(struct archive *a, const char *h)
    taken now. */
 static int take_member(struct archive *a, uint32_t offset)
 {
-    const char *h, *name;
     struct object *obj;
+    const char *name;
+    const unsigned char *h;
+    size_t there;
     if (offset == NO_MEMBER)
         return 0;
     offset = align_up(offset, 2);
     if (offset == a->last)
         return 0;
-    h = member_header(a, offset);
-    if (!h)
-        archive_error(a);
+    h = file_read(a->file, offset, AR_HEADER, &there);
+    /* What is missing of it is that of the last one. */
+    memcpy(last_header(a), h, there);
     a->last = offset;
-    name = member_name(a, h);
+    name = member_name(a);
     /* Its size does not count. */
-    obj = open_object(a->path, name, (const unsigned char *)h + AR_HEADER,
-                      a->size - offset - AR_HEADER, offset + AR_HEADER);
+    obj = open_object(a->file, offset + AR_HEADER, name, 1);
     if (obj)
         add_object(obj);
     return obj != NULL;
@@ -1136,6 +1245,8 @@ static int search_archive(struct archive *a)
         read_index(a);
         a->tried = xcalloc(a->nsyms, 1);
     }
+    if (a->is_library)
+        last_headers[0] = 0;
     do {
         const char *name = a->names, *end = name + a->names_size;
         size_t i, k;
@@ -1165,15 +1276,17 @@ static void take_all(struct archive *a)
 {
     size_t at;
     const char *h;
+    if (a->is_library)
+        last_headers[0] = 0;
     for (at = AR_FIRST; (h = member_header(a, at)) != NULL;
          at += AR_HEADER + align_up(member_size(h), 2))
         if (strncmp(h, "/ ", 2) && strncmp(h, "//", 2))
             take_member(a, (uint32_t)at);
 }
 
-static int is_archive(const unsigned char *p, size_t size)
+static int is_archive(const struct file *f)
 {
-    return size >= 8 && !memcmp(p, AR_MAGIC, 8);
+    return f->size >= FILE_MAGIC_SIZE && !memcmp(f->data, AR_MAGIC, FILE_MAGIC_SIZE);
 }
 
 void input_set_directory(const char *dir)
@@ -1191,37 +1304,33 @@ void input_add_directory(const char *dir)
    options and scripts have been. */
 static struct input {
     enum { FILE_INPUT, ARCHIVE_INPUT, SYMBOLS_INPUT, START_GROUP, END_GROUP } kind;
-    const char *path;           /* NULL for the ends of a group */
-    unsigned char *data;
-    size_t size;
+    struct file *file;          /* NULL for the ends of a group */
     struct object *object;      /* if it is one that counts */
     struct archive *archive;    /* once it has been read, if it is one */
     int whole;                  /* all of its members are to be taken */
 } *inputs;
 static size_t ninputs;
 
-static void add_input(int kind, const char *path, unsigned char *data, size_t size)
+static void add_input(int kind, struct file *file)
 {
     struct input *i;
     inputs = grow(inputs, ninputs, sizeof *inputs);
     i = &inputs[ninputs++];
     i->kind = kind;
-    i->path = path;
-    i->data = data;
-    i->size = size;
-    i->object = data ? open_object(path, NULL, data, size, 0) : NULL;
+    i->file = file;
+    i->object = file ? open_object(file, 0, NULL, FILE_MAGIC_SIZE) : NULL;
     i->archive = NULL;
     i->whole = opt.whole_archive;
 }
 
 void input_start_group(void)
 {
-    add_input(START_GROUP, NULL, NULL, 0);
+    add_input(START_GROUP, NULL);
 }
 
 void input_end_group(void)
 {
-    add_input(END_GROUP, NULL, NULL, 0);
+    add_input(END_GROUP, NULL);
 }
 
 /* The name of STARTUP. */
@@ -1249,12 +1358,14 @@ void input_read_all(void)
         const struct input in = inputs[i];
         if (in.kind != FILE_INPUT && in.kind != ARCHIVE_INPUT)
             continue;
-        if (is_archive(in.data, in.size)) {
-            inputs[i].archive = new_archive(in.path, in.data, in.size);
+        if (is_archive(in.file)) {
+            inputs[i].archive = xcalloc(1, sizeof *inputs[i].archive);
+            inputs[i].archive->file = in.file;
+            inputs[i].archive->is_library = in.kind == ARCHIVE_INPUT;
             input_symbols = 1;
         } else if (in.kind == FILE_INPUT && !in.object) {
-            trace(in.path);
-            script_read(in.path, file_text(in.data));
+            trace(in.file->path);
+            script_read(in.file->path, (char *)in.file->data);
         }
     }
     for (i = 0; i < ninputs; i++)
@@ -1290,7 +1401,7 @@ void input_search_archives(void)
         default:
             if (inputs[i].archive) {
                 if (i >= named)
-                    trace(inputs[i].path);
+                    trace(inputs[i].file->path);
                 named = i + 1 > named ? i + 1 : named;
                 if (inputs[i].whole)
                     take_all(inputs[i].archive);
@@ -1315,6 +1426,7 @@ static unsigned char *find_in(const char *dir, const char *path, char **found, s
     if (p) {
         trace(dir ? xasprintf("%s\\%s", dir, path) : name);
         *found = full;
+        system_error = 0;
     } else {
         free(full);
     }
@@ -1350,7 +1462,7 @@ static int input_in(const char *dir, const char *path)
     const char *full = file_pattern(dir ? name : path);
     size_t i;
     for (i = 0; i < ninputs; i++)
-        if (inputs[i].kind == FILE_INPUT && same_path(inputs[i].path, full))
+        if (inputs[i].kind == FILE_INPUT && same_path(inputs[i].file->path, full))
             break;
     free(name);
     return i < ninputs;
@@ -1370,44 +1482,66 @@ static int given(const char *path)
     return 0;
 }
 
-static unsigned char *open_file(const char *path, char **found, size_t *size)
+static struct file *open_file(const char *path)
 {
-    unsigned char *data = input_find(path, found, size);
-    if (!data)
+    struct file *f = xcalloc(1, sizeof *f);
+    char *found;
+    f->data = input_find(path, &found, &f->size);
+    if (!f->data)
         fatal(32, "Could not open file \"%s\"", path);
-    if (opt.trace && is_object(data, *size))
-        printf("%s\n", *found);
-    return data;
+    f->path = found;
+    if (opt.trace && is_object(f->data, f->size))
+        printf("%s\n", f->path);
+    return f;
 }
 
 void input_just_symbols(const char *path)
 {
-    size_t size;
-    char *found;
-    unsigned char *data = open_file(path, &found, &size);
-    add_input(SYMBOLS_INPUT, found, data, size);
-    input_symbols |= is_object(data, size) || is_archive(data, size);
+    struct file *f = open_file(path);
+    add_input(SYMBOLS_INPUT, f);
+    input_symbols |= is_object(f->data, f->size) || is_archive(f);
 }
 
 void input_file(const char *path, int again, int in_group)
 {
-    size_t size;
-    char *found;
-    unsigned char *data;
     if (!again && given(path))
         return;
-    data = open_file(path, &found, &size);
-    add_input(FILE_INPUT, found, data, size);
+    add_input(FILE_INPUT, open_file(path));
     if (again && !in_group && first && !strcmp(path, first))
         move_to_front();
 }
 
+/* How much of the text P of SIZE bytes is written while its file is open: whole blocks of
+   characters, of which the end of a line is one. */
+static size_t text_written(const unsigned char *p, size_t size)
+{
+    size_t i, n = 0, end = 0;
+    for (i = 0; i < size; i++)
+        if (p[i] != '\r' && ++n % 4096 == 0)
+            end = i + 1;
+    return end;
+}
+
+void input_overwrite(const char *path, const struct buf *output)
+{
+    static struct buf all;
+    char *full = full_path(path);
+    size_t i;
+    for (i = 0; i < ninputs; i++) {
+        if (!inputs[i].file || strcmp(inputs[i].file->path, full))
+            continue;
+        if (!output && !all.p) {
+            all.p = read_file(full, &all.len);
+            all.len = text_written(all.p, all.len);
+        }
+        inputs[i].file->output = output ? output : &all;
+    }
+    free(full);
+}
+
 void input_archive(const char *path)
 {
-    size_t size;
-    char *found;
-    unsigned char *data = open_file(path, &found, &size);
-    add_input(ARCHIVE_INPUT, found, data, size);
+    add_input(ARCHIVE_INPUT, open_file(path));
 }
 
 void input_library(const char *name)

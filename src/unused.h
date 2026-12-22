@@ -23,8 +23,8 @@ uint32_t unused_moved(const struct object *obj, uint32_t offset);
 int unused_is_cut(const struct object *obj, uint32_t offset);
 /* Leave out the functions of S from its contents P, for which there have to be so many
    bytes.  Each is taken out by itself, and one of a negative size moves what is behind it
-   up.  Returns how many are left. */
+   up. */
 size_t unused_room(const struct insec *s);
-uint32_t unused_cut(const struct insec *s, unsigned char *p);
+void unused_cut(const struct insec *s, unsigned char *p);
 
 #endif

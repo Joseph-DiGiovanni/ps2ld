@@ -1,5 +1,0 @@
-status 0
-ps2ld 2.3.7.513 @ ps2ld
-again.c(1) : warning: L0019:Symbol 'f' multiply defined.
-again.c(1) : warning: ...First in 0.o
-again.c(1) : warning: ...and now in 0.o.

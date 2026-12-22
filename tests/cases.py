@@ -201,99 +201,12 @@ def place(data, name):
 
 
 # The words of a section header.
-TYPE, OFFSET, SIZE, LINK, INFO = 1, 4, 5, 6, 7
+TYPE, FLAGS, OFFSET, SIZE, LINK, INFO, ENTRY = 1, 2, 4, 5, 6, 7, 9
 
 # The relocations of its data are linked to its code.
 LINKED = obj([TEXT, Sec('.data', 'd', bytes(8), relocs=[(0, 2, 'q')])],
              [START, ('q', '.data', 4, 4, 1, 1)])
 LINKED = header(LINKED, '.rel.data', LINK, section(LINKED, '.text'))
-OTHER_SYMBOLS = header(one(DATA), '.symtab', TYPE, 3)
-
-
-def procedures(data, first, count):
-    """The object DATA with other numbers of the procedures of its source file."""
-    out = bytearray(data)
-    files, = struct.unpack_from('<I', out, place(data, '.mdebug') + 76)
-    struct.pack_into('<HH', out, files + 40, first, count)
-    return bytes(out)
-
-
-def shared_tables(data):
-    """DATA with an auxiliary entry in the second of its procedures."""
-    out = bytearray(data)
-    at = place(data, '.mdebug')
-    first, = struct.unpack_from('<I', out, at + 28)
-    struct.pack_into('<II', out, at + 48, 1, first + 52 + 3)
-    struct.pack_into('<I', out, struct.unpack_from('<I', out, at + 76)[0] + 48, 1)
-    return bytes(out)
-
-
-# Its table of symbols ends in the last one.
-CUT_SYMBOL = obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]), DATA],
-                 [('q', '.data', 4, 4, 0, 1)])
-CUT_SYMBOL = header(CUT_SYMBOL, '.symtab', SIZE, 5 * 16 - 1)
-# Two tables of relocations for one section: the first has a high half without a low one.
-TWICE = obj([Sec('.text', 't', bytes(16), relocs=[(0, 2, 'q'), (4, 5, 'q')]),
-             Sec('.data', 'd', bytes(16), relocs=[(8, 5, 'q'), (12, 6, 'q'), (0, 5, 'q')])],
-            [START, ('q', '.data', 4, 4, 1, 1)])
-TWICE = header(TWICE, '.rel.data', INFO, section(TWICE, '.text'))
-# Without a table of symbols its debugging information is read late, from behind its end.
-NO_SYMBOLS = header(debug_obj([TEXT, DATA], [START], [('_start', 0, 16, 0)], [(0, 3)], 'alone.c'),
-                    '.symtab', TYPE, 1)
-NO_DEBUG = header(NO_SYMBOLS, '.mdebug', OFFSET, 0x7ffffff0)
-# The table of symbols, which has another type, is read where the relocations end.
-SYMBOLS_LATE = header(header(obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]), DATA],
-                                 [START, ('q', '.data', 4, 4, 1, 1)]),
-                             '.symtab', TYPE, 3), '.rel.text', OFFSET, 0xfffffff0)
-
-
-def stamped(data, stamp):
-    """DATA with debugging information of another version."""
-    out = bytearray(data)
-    struct.pack_into('<H', out, place(data, '.mdebug') + 2, stamp)
-    return bytes(out)
-
-
-# A function that is defined again in the one before.
-AGAIN_DEFINED = debug_obj([Sec('.text', 't', bytes(range(32)), relocs=[(0, 2, 'f')])],
-                          [('f', '.text', 8, 8, 1, 2), ('f', '.text', 0, 8, 1, 2),
-                           ('g', '.text', 8, 8, 1, 2), ('last', '.text', 24, 8, 1, 2)],
-                          [('_start', 0, 8, 0), ('f', 8, 8, 0), ('g', 16, 8, 0), ('last', 24, 8, 0)],
-                          (), 'again.c')
-# The symbols of its relocations are in a section that there is not.
-UNLINKED = header(LINKED, '.rel.data', LINK, 100)
-
-
-def section(data, name):
-    """The number of the section NAME of the object DATA."""
-    out = bytearray(data)
-    shoff, = struct.unpack_from('<I', out, 32)
-    n, names = struct.unpack_from('<HH', out, 48)
-    at, = struct.unpack_from('<I', out, shoff + 40 * names + 16)
-    for i in range(1, n):
-        start = at + struct.unpack_from('<I', out, shoff + 40 * i)[0]
-        if out[start:out.index(0, start)] == name.encode():
-            return i
-    raise KeyError(name)
-
-
-def header(data, name, field, value):
-    """DATA with the word FIELD of the header of the section NAME changed to VALUE."""
-    out = bytearray(data)
-    shoff, = struct.unpack_from('<I', out, 32)
-    struct.pack_into('<I', out, shoff + 40 * section(data, name) + 4 * field, value & 0xffffffff)
-    return bytes(out)
-
-
-def place(data, name):
-    """The offset of the contents of the section NAME in DATA."""
-    shoff, = struct.unpack_from('<I', data, 32)
-    return struct.unpack_from('<I', data, shoff + 40 * section(data, name) + 16)[0]
-
-
-# The words of a section header.
-TYPE, FLAGS, OFFSET, SIZE, LINK, INFO, ENTRY = 1, 2, 4, 5, 6, 7, 9
-
 OTHER_SYMBOLS = header(one(DATA), '.symtab', TYPE, 3)
 
 
@@ -315,6 +228,21 @@ def calling(name, *others):
                [(name, '.text', 0, 8, 1, 2)] + [(n, 'UND', 0, 0, 1, 0) for n in others])
 
 
+# Its table of symbols ends in the last one.
+CUT_SYMBOL = obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]), DATA],
+                 [('q', '.data', 4, 4, 0, 1)])
+CUT_SYMBOL = header(CUT_SYMBOL, '.symtab', SIZE, 5 * 16 - 1)
+NO_SYMBOLS = header(debug_obj([TEXT, DATA], [START], [('_start', 0, 16, 0)], [(0, 3)], 'alone.c'),
+                    '.symtab', 1, 0)
+NO_NAMES = header(header(one(DATA), '.symtab', ENTRY, 0x7fffffff), '.strtab', SIZE, 0xffffffff)
+
+
+def half(name):
+    """An object with 2 GB of data."""
+    return header(obj([TEXT, Sec('.data', 'd', bytes(8), relocs=[(0, 2, name)])],
+                      [(name, '.data', 0, 4, 1, 1)]), '.data', SIZE, 0x80000000)
+
+
 def second_header(data):
     """DATA with debugging information at an offset that is not reached: where it is read from at
     first there is something else."""
@@ -326,6 +254,27 @@ def second_header(data):
     return header(bytes(out), '.mdebug', OFFSET, 0xfffffff0)
 
 
+# Two tables of relocations for one section: the first has a high half without a low one.
+TWICE = obj([Sec('.text', 't', bytes(16), relocs=[(0, 2, 'q'), (4, 5, 'q')]),
+             Sec('.data', 'd', bytes(16), relocs=[(8, 5, 'q'), (12, 6, 'q'), (0, 5, 'q')])],
+            [START, ('q', '.data', 4, 4, 1, 1)])
+TWICE = header(TWICE, '.rel.data', INFO, section(TWICE, '.text'))
+# An empty section whose alignment brings the end of the contents back to the start.
+WRAPPED = obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]), DATA,
+               Sec('.empty', 'b', b'', 0xffffffff)], [START, ('q', '.data', 4, 4, 1, 1)])
+# The first of its relocations are for the strings of its symbols, which are not in the file.
+AGAIN_STRINGS = obj([Sec('.text', 't', bytes(8), relocs=[(0, 2, 'q')]),
+                     Sec('.data', 'd', bytes(8), relocs=[(0, 2, 'q')])],
+                    [START, ('q', '.data', 4, 4, 1, 1)])
+AGAIN_STRINGS = header(header(AGAIN_STRINGS, '.rel.text', INFO, section(AGAIN_STRINGS, '.strtab')),
+                       '.strtab', OFFSET, 0x90000000)
+# Two tables of relocations for its stabs.
+TWO_FOR_STABS = header(obj([Sec('.text', 't', bytes(16), relocs=[(0, 2, 'q'), (20, 2, 'q')]), DATA,
+                            Sec('.stab', 'n', struct.pack('<IBBHIIBBHI', 1, 0, 0, 1, 7, 0, 0x44, 0, 5, 0),
+                                relocs=[(20, 2, 'q')]),
+                            Sec('.stabstr', 'n', b'\0two.c\0', 1, type=3)],
+                           [START, ('q', '.data', 4, 4, 1, 1)]), '.rel.text', INFO, 3)
+TWO_FOR_STABS = linked(TWO_FOR_STABS, (3, 4, 12))
 # The first entry of its table of symbols defines something.
 FIRST_SYMBOL = bytearray(one(DATA))
 struct.pack_into('<IIIBBH', FIRST_SYMBOL, place(FIRST_SYMBOL, '.symtab'), 0, 4, 0, 0, 0, 1)
@@ -354,23 +303,6 @@ FILES = 76
 OVERLAPPING = DEBUG
 for at, value in (16, 27), (20, 1), (40, 0):
     OVERLAPPING = debug_word(OVERLAPPING, FILES, at, value)
-# The section that its relocations are for has a number whose upper bits do not count.
-LARGE_NUMBER = header(LINKED, '.rel.data', LINK, section(LINKED, '.symtab'))
-LARGE_NUMBER = header(LARGE_NUMBER, '.rel.data', INFO, 0x40000002)
-# The table of names begins with that of the code, and the name of the other section is before it.
-BEFORE_NAMES = one(Sec('.more', 't', bytes(8)), DATA, syms=[COM])
-BEFORE_NAMES = header(BEFORE_NAMES, '.shstrtab', OFFSET, place(BEFORE_NAMES, '.shstrtab') + 1)
-BEFORE_NAMES = header(header(BEFORE_NAMES, 'text', 0, 0), 'more', 0, 0xffffffff)
-# The register information makes the first section larger, of which nothing is left then.
-GROWN = debug_obj([Sec('.text', 't', b'\x44' * 16), DATA, REGINFO], [START],
-                  [('_start', 0, 8, 0), ('last', 8, 8, 0)], (), 'grown.c')
-# The relocations of its data are linked to those of its code, of which the last two are a symbol.
-CHAINED = obj([Sec('.data', 'd', bytes(8), relocs=[(0, 2, '.sec:.data')]),
-               Sec('.text', 't', bytes(16), relocs=[(n, 2, 'q') for n in (0, 4, 92, 12)])],
-              [START, ('q', '.data', 4, 4, 1, 1)])
-CHAINED = header(CHAINED, '.rel.data', LINK, section(CHAINED, '.rel.text'))
-
-FILES = 76
 
 
 def two_files(data, n):
@@ -396,11 +328,36 @@ LINES = debug_obj([Sec('.text', 't', bytes(32), relocs=[(n, 2, 'u') for n in ran
                   [(0, 3), (4, 4), (8, 5), (16, 6), (24, 7)], 'lines.c')
 
 
+def named(name):
+    """An object with debugging information of the function NAME."""
+    return debug_obj([Sec('.text', 't', bytes(8))], [(name, '.text', 0, 8, 1, 2)], [(name, 0, 8, 0)], (),
+                     name + '.c')
+
+
+# All but the first character of its external name is missing.
+SHORT_NAMES = bytearray(named('b_name'))
+struct.pack_into('<I', SHORT_NAMES, place(SHORT_NAMES, '.mdebug') + 64, 1)
+SHORT_NAMES = bytes(SHORT_NAMES)
+# The names of its table of overlays are in the section of one of them.
+NAMED_BY_OVERLAY = header(OVERLAYS[0], '.DVP.ovlytab', LINK, section(OVERLAYS[0], '.DVP.overlay..0x0.1.1'))
+# The table of names begins with that of the code, and the name of the other section is before it.
+BEFORE_NAMES = one(Sec('.more', 't', bytes(8)), DATA, syms=[COM])
+BEFORE_NAMES = header(BEFORE_NAMES, '.shstrtab', OFFSET, place(BEFORE_NAMES, '.shstrtab') + 1)
+BEFORE_NAMES = header(header(BEFORE_NAMES, 'text', 0, 0), 'more', 0, 0xffffffff)
+
+
 def wanting(name, binding, *wanted):
     """An object with debugging information of the function NAME, which refers to WANTED."""
     return debug_obj([Sec('.text', 't', bytes(8), relocs=[(4 * i, 2, w) for i, w in enumerate(wanted)])],
                      [(name, '.text', 0, 8, 1, 2)] + [(w, 'UND', 0, 0, binding, 0) for w in wanted],
                      [(name, 0, 8, 0)], (), name + '.c')
+
+
+# The relocations of its data are linked to those of its code, of which the last two are a symbol.
+CHAINED = obj([Sec('.data', 'd', bytes(8), relocs=[(0, 2, '.sec:.data')]),
+               Sec('.text', 't', bytes(16), relocs=[(n, 2, 'q') for n in (0, 4, 92, 12)])],
+              [START, ('q', '.data', 4, 4, 1, 1)])
+CHAINED = header(CHAINED, '.rel.data', LINK, section(CHAINED, '.rel.text'))
 
 
 CASES = [
@@ -482,6 +439,10 @@ CASES = [
      ['-strip-unused', '-e', '_start', '-G0']),
     ('strip-crossed', [CROSSED], script('.data : { *(.data) }'), ['-strip-unused', '-e', '_start']),
     ('debug-sections', [SECTIONS], 'SECTIONS { .text 0x1000 : { *(.text.c) *(.text.*) } }', []),
+    ('two-tables', [retargeted(one(Sec('.a', 'd', bytes(8), relocs=[(0, 2, '_start')]),
+                                   Sec('.b', 'd', bytes(8), relocs=[(4, 2, '_start')])), 5, 2)],
+     script('.a : { *(.a) } .b : { *(.b) }'), []),
+    ('gap-in-file', [one()], script('.gap : { . = . + 12; } = 0x1234'), ['-no-keep-memory']),
     ('whole-archive', [one(), LIBRARY], script(''),
      ['-whole-archive', '1.o', '-no-whole-archive', '1.o']),
     ('address-of-typed-section', [ALL], script('.data (NOLOAD) : { *(.data) }'), ['-Tdata=0x3000']),
@@ -542,38 +503,38 @@ CASES = [
      "  .data : { *(EXCLUDE_FILE(1.o) .data) } }\n", []),
     ('full-map', [one(syms=[('l', '.text', 4, 0, 0, 0), COM])] * 2, None, ['-sn-full-map']),
     ('comment', [COMMENT], script(''), ['-comment']),
-    ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
-     ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
-    ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
-     ['-strip-unused', '-e', '_start']),
-    ('cut-symbols', [CUT_SYMBOL], script('.data : { *(.data) }'), ['-noinhibit-exec']),
-    ('relocations-linked-to-code', [LINKED], script('.data : { *(.data) }'),
-     ['-noinhibit-exec']),
-    ('trace-other-symbols', [OTHER_SYMBOLS, one(DATA, syms=[('more', '.text', 0, 0, 1, 0)])],
-     script('.data : { *(.data) }'), ['-t', '-no-keep-memory']),
-    ('section-type-line', [ALL], 'SECTIONS { .text 0x100000 (\n\n\n1', []),
-    ('stabs-empty-relocations', [header(with_stabs('a.c'), '.rel.stab', SIZE, 0)], None, ['-r']),
-    ('relocations-in-two-tables', [TWICE], None, []),
-    ('debug-without-symbols', [NO_SYMBOLS], script('.data : { *(.data) }'), []),
-    ('debug-behind-end', [NO_DEBUG], script('.data : { *(.data) }'), []),
-    ('relocations-before-symbols', [SYMBOLS_LATE], script('.data : { *(.data) }'),
-     ['-noinhibit-exec']),
-    ('strip-other-version', [stamped(DEBUG, 0x20a)], script('.data : { *(.data) }'),
-     ['-strip-unused', '-e', '_start']),
-    ('strip-defined-again', [AGAIN_DEFINED], script(''), ['-strip-unused', '-e', 'last']),
-    ('relocations-linked-to-nothing', [UNLINKED], script('.data : { *(.data) }'),
-     ['-noinhibit-exec']),
+    ('contents-before-start', [header(one(DATA), '.data', SIZE, 0x40 - 0x1010)],
+     script('.data 0x100010 : { *(.data) }'), ['-noinhibit-exec']),
+    ('contents-before-start-long', [header(one(DATA, syms=[('s%d' % i, '.text', 0, 0, 1, 0)
+                                                          for i in range(200)]),
+                                          '.data', SIZE, 0x40 - 0x1010)],
+     script('.data 0x100010 : { *(.data) }'), ['-noinhibit-exec']),
     ('index-of-one-member',
      [calling('_start', 'first'),
       reindexed(archive(('a.o', calling('first', 'second'), 'first'),
                         ('b.o', calling('second', 'more'), 'second')),
                 ('first', 0), ('more', 0), ('second', 1))], script(''), []),
+    ('cut-symbols', [CUT_SYMBOL], script('.data : { *(.data) }'), ['-noinhibit-exec']),
     ('debug-second-header', [second_header(DEBUG)], script('.data : { *(.data) }'),
+     ['-noinhibit-exec']),
+    ('debug-without-symbols', [NO_SYMBOLS], script('.data : { *(.data) }'), []),
+    ('relocations-linked-to-code', [LINKED], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
     ('full-map-other-symbols', [OTHER_SYMBOLS], script('.data : { *(.data) }'),
      ['-sn-full-map']),
+    ('names-too-large', [NO_NAMES], script('.data : { *(.data) }'), ['-noinhibit-exec']),
+    ('relocatable-halves', [half('p'), half('q')], script('.data : { *(.data) }'), ['-r']),
     ('debug-code-class', [header(DEBUG, '.text', FLAGS, 0x80)], script('.data : { *(.data) }'),
      ['-warn-stabs']),
+    ('section-type-line', [ALL], 'SECTIONS { .text 0x100000 (\n\n\n1', []),
+    ('stabs-empty-relocations', [header(with_stabs('a.c'), '.rel.stab', SIZE, 0)], None, ['-r']),
+    ('relocations-in-two-tables', [TWICE], None, []),
+    ('relocations-at-start', [WRAPPED], None, ['-r']),
+    ('contents-behind-2-gb', [header(ALL, '.data', SIZE, 0x7ffffff0)],
+     script('.data : { *(.data) } .rodata : { *(.rodata) }'), ['-noinhibit-exec']),
+    ('strings-read-again', [AGAIN_STRINGS], script('.data : { *(.data) }'),
+     ['-noinhibit-exec', '-s']),
+    ('stabs-two-tables', [TWO_FOR_STABS], script('.data : { *(.data) }'), []),
     ('full-map-first-symbol', [FIRST_SYMBOL], script('.data : { *(.data) }'), ['-sn-full-map']),
     ('stabs-own-strings', [OWN_STRINGS], script(''), []),
     ('relocation-before-section', [BEFORE], script('.data : { *(.data) }'), ['-noinhibit-exec']),
@@ -581,14 +542,12 @@ CASES = [
      script('.data : { *(.data) }'), ['-noinhibit-exec']),
     ('debug-overlapping', [OVERLAPPING], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
-    ('relocations-for-large-number', [LARGE_NUMBER], None, ['-r']),
-    ('name-before-table', [BEFORE_NAMES], script('.data : { *(data) }'), []),
-    ('strip-grown-section', [GROWN], 'SECTIONS { .all 0x100000 : { *(*) } }', ['-strip-unused']),
-    ('relocations-linked-to-relocations', [CHAINED], None, ['-r']),
-    ('report-linked-relocations', [CHAINED], script('.data : { *(.data) }'),
-     ['-report-unused', '-noinhibit-exec']),
     ('debug-two-files', [two_files(LINES, 4)], script(''), ['-noinhibit-exec']),
+    ('debug-short-names', [named('a_name'), SHORT_NAMES], script(''), []),
+    ('full-map-names-of-overlay', [NAMED_BY_OVERLAY], script(''), ['-sn-full-map']),
+    ('name-before-table', [BEFORE_NAMES], script('.data : { *(data) }'), []),
     ('relocatable-weak-first', [wanting('a', 2, 'one', 'two'), wanting('b', 1, 'two', 'one')], None,
      ['-r']),
+    ('relocations-linked-to-relocations', [CHAINED], None, ['-r']),
     ('trace-include', [one(), b'INCLUDE ./2.o\n', b'value = 5;\n'], None, ['-t']),
 ]

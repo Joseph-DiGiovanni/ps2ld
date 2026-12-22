@@ -62,6 +62,10 @@ static const unsigned char *given_entry(const struct object *obj, unsigned i)
                                                  sym_entry(obj, i);
 }
 
+/* A symbol that is so far behind the last one does not come from a mistake in counting: the
+   relocations are something else. */
+#define FAR_BEHIND 0x800000
+
 /* Find the symbol that the relocation REL of S refers to.  Returns 0 if it has no
    address. */
 static int find_target(const struct insec *s, size_t rel, struct target *t)
@@ -72,12 +76,15 @@ static int find_target(const struct insec *s, size_t rel, struct target *t)
     const unsigned char *p;
     unsigned shndx;
     int is_section;
+    if (i >= FAR_BEHIND && i - FAR_BEHIND >= obj->nsyms)
+        fatal(0, "The relocations of %s refer to symbol %u of %u", FILE_NAME(obj), i, obj->nsyms);
     y = sym_of(obj, i);
     /* One that nothing in the list refers to is not known. */
     if (y && y->kind == SYM_UNDEFINED && !y->listed)
         y = NULL;
+    p = sym_entry(obj, i);
     if (y) {
-        t->name = y->name;
+        t->name = object_string(obj, get_le32(p));
         t->v = opt.relocatable ? 0 : sym_address(y);
         /* An object whose own commons are only in the map still finds them. */
         t->value = y->value;
@@ -96,12 +103,12 @@ static int find_target(const struct insec *s, size_t rel, struct target *t)
             opt.relocatable)
             return 1;
         if (!opt.warn_once)
-            error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s", y->name,
+            error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s", t->name,
                      FILE_NAME(obj));
         else if (!y->reported)
             error_at(rel_place(s, rel), 0,
                      "Reference to undefined symbol %s in file %s (total of %u references)",
-                     y->name, FILE_NAME(obj), y->references);
+                     t->name, FILE_NAME(obj), y->references);
         else {
             /* Those after the first are at 0. */
             t->v = t->place = 0;
@@ -111,7 +118,6 @@ static int find_target(const struct insec *s, size_t rel, struct target *t)
         y->reported = 1;
         return 0;
     }
-    p = sym_entry(obj, i);
     shndx = get_le16(p + 14);
     is_section = (p[12] & 15) == STT_SECTION;
     if (!is_section && p[12] >> 4 != STB_LOCAL) {
@@ -149,7 +155,6 @@ static uint32_t sign_extend(uint32_t v)
 struct work {
     const struct insec *s;
     unsigned char *p;           /* its contents */
-    size_t first, end;          /* the relocations of the table */
     uint32_t before, behind;    /* how much of the file is around them */
     uint32_t high;              /* the last high half so far, */
     int has_high;               /* if there was any */
@@ -196,7 +201,7 @@ static int low_half(const struct work *k, size_t i, uint32_t *low)
 {
     const struct insec *s = k->s;
     size_t j;
-    for (j = i; j < k->end; j++) {
+    for (j = i; j < s->nrel; j++) {
         if ((get_le32(s->rel + j * REL_SIZE + 4) & 0xff) != R_MIPS_LO16)
             continue;
         *low = sign_extend(read_word(k, get_le32(s->rel + j * REL_SIZE)));
@@ -269,8 +274,7 @@ static uint32_t apply(struct work *k, size_t i, uint32_t offset, unsigned type,
         k->high = w << 16;
         k->has_high = 1;
         if (!low_half(k, i, &low)) {
-            ERROR("No corresponding LO patch for HI patch %u in file %s",
-                  (unsigned)(i - k->first), file);
+            ERROR("No corresponding LO patch for HI patch %u in file %s", (unsigned)i, file);
             break;
         }
         v += moved_addend(k, t, type, (w << 16) + low);
@@ -321,11 +325,14 @@ static uint32_t apply(struct work *k, size_t i, uint32_t offset, unsigned type,
 void relocate(struct insec *s, unsigned char *p, uint32_t before, uint32_t behind)
 {
     struct work k = {0};
-    size_t i, table = 0;
+    size_t i;
     k.s = s;
     k.p = p;
     k.before = before;
     k.behind = behind;
+    s->symtab = s->obj->symtab;
+    s->strtab = s->obj->strtab;
+    s->strsize = s->obj->strsize;
     if (opt.relocatable && s->nrel && !s->dropped)
         s->dropped = xcalloc(s->nrel, 1);
     for (i = 0; i < s->nrel; i++) {
@@ -333,14 +340,8 @@ void relocate(struct insec *s, unsigned char *p, uint32_t before, uint32_t behin
         uint32_t info = get_le32(s->rel + i * REL_SIZE + 4);
         uint32_t place = s->is_cut ? unused_moved(s->obj, offset) : offset;
         struct target t = {0};
-        int found;
-        while (i == s->ends[table]) {
-            k.first = i;
-            table++;
-        }
-        k.end = s->ends[table];
-        found = !(s->flags & SHF_EXECINSTR && unused_is_cut(s->obj, offset)) &&
-                find_target(s, i, &t);
+        int found = !(s->flags & SHF_EXECINSTR && unused_is_cut(s->obj, offset)) &&
+                    find_target(s, i, &t);
         if (found)
             write_word(&k, offset,
                        apply(&k, i, place, info & 0xff, &t, read_word(&k, offset)));

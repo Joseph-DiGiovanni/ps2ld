@@ -37,8 +37,6 @@ struct procedure {
     const char *name;
     struct insec *sec;
     uint32_t start, size;
-    uint32_t number;            /* of its descriptor */
-    int is_extra;               /* there are not so many by the symbolic header */
 };
 
 /* List the procedures of OBJ in *ALL, which is to be freed.  Returns how many there are. */

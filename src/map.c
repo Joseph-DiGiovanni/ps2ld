@@ -60,34 +60,40 @@ static void list_symbol(struct symbol *y)
     s->syms[s->nsyms++] = y;
 }
 
-/* Add the symbols that OBJ defines in its sections, in its order. */
+/* Add the symbol I of OBJ to those of S, which is the section that it is in. */
+static void list_entry(const struct object *obj, unsigned i, struct insec *s)
+{
+    const unsigned char *p = obj->symtab + i * SYM_SIZE;
+    const char *name = object_string(obj, get_le32(p));
+    struct symbol *y = obj->globals[i];
+    /* What something else has defined is listed too. */
+    if (y && y->obj == obj && y->entry == i && y->sec == s && !y->script) {
+        list_symbol(y);
+        return;
+    }
+    if ((p[12] & 15) == STT_SECTION || !strcmp(name, "gcc2_compiled.") ||
+        !strcmp(name, "__gnu_compiled_c"))
+        return;
+    y = xcalloc(1, sizeof *y);
+    y->name = name;
+    y->kind = SYM_SECTION;
+    y->sec = s;
+    y->value = get_le32(p + 4);
+    y->size = get_le32(p + 8);
+    y->other = p[13];
+    list_symbol(y);
+}
+
+/* Add the symbols that OBJ defines in its sections, in its order.  One that is linked twice
+   has them twice. */
 static void list_all(const struct object *obj)
 {
+    struct insec *s;
     unsigned i;
-    for (i = 0; i < obj->nsyms; i++) {
-        const unsigned char *p = obj->symtab + i * SYM_SIZE;
-        const char *name = object_string(obj, get_le32(p));
-        unsigned shndx = get_le16(p + 14);
-        struct symbol *y = obj->globals[i];
-        if (shndx >= obj->nsecs || !obj->secs[shndx] || (obj->gone && obj->gone[i]))
-            continue;
-        /* What something else has defined is listed too. */
-        if (y && y->obj == obj && y->entry == i && y->sec == obj->secs[shndx] && !y->script) {
-            list_symbol(y);
-            continue;
-        }
-        if ((p[12] & 15) == STT_SECTION || !strcmp(name, "gcc2_compiled.") ||
-            !strcmp(name, "__gnu_compiled_c"))
-            continue;
-        y = xcalloc(1, sizeof *y);
-        y->name = name;
-        y->kind = SYM_SECTION;
-        y->sec = obj->secs[shndx];
-        y->value = get_le32(p + 4);
-        y->size = get_le32(p + 8);
-        y->other = p[13];
-        list_symbol(y);
-    }
+    for (i = 0; i < obj->nsyms; i++)
+        if (!obj->gone || !obj->gone[i])
+            for (s = object_section(obj, get_le16(obj->symtab + i * SYM_SIZE + 14)); s; s = s->other)
+                list_entry(obj, i, s);
 }
 
 /* Give each section the list of the symbols in it. */
@@ -101,7 +107,8 @@ static void collect_symbols(void)
     if (opt.full_map) {
         size_t i;
         for (i = 0; i < nobjects; i++)
-            list_all(objects[i]);
+            if (object_has_symtab(objects[i]))
+                list_all(objects[i]);
         for (y = symbols; y; y = y->next)
             if (y->sec && !y->sec->obj)
                 list_symbol(y);
@@ -152,5 +159,5 @@ void map_write(void)
         fatal(0, "Could not open map file %s", opt.map);
     write_map(f);
     fclose(f);
-    object_overwrite(opt.map, NULL);
+    input_overwrite(opt.map, NULL);
 }
