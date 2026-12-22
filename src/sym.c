@@ -201,13 +201,27 @@ static void multiply_defined(const struct symbol *s, struct object *obj,
     warning_at(object_place(obj, sec, value), 0, "...and now in %s.", obj->name);
 }
 
+/* Tell that OBJ has the common S, too. */
+static void warn_common(const struct symbol *s, struct object *obj)
+{
+    warning_at(object_place(obj, 0, 0), 20, "Common symbol %s is multiply defined", s->name);
+    warning_at(object_place(s->obj, 0, 0), 0, "...First defined in %s", s->obj->name);
+}
+
 /* A definition of S in OBJ: the symbol at P of its symbol table. */
 static void define(struct symbol *s, struct object *obj, const unsigned char *p)
 {
     unsigned shndx = get_le16(p + 14);
     struct insec *sec = object_section(obj, shndx);
     if (opt.warn_common && s->kind == SYM_COMMON)
-        warning(0, "Common symbol %s is defined in %s", s->name, s->obj->path);
+        warn_common(s, obj);
+    if (s->small && p[12] >> 4 != STB_WEAK &&
+        !(sec && (sec->flags & SHF_MIPS_GPREL || (sec->slot && sec->slot->has_small)))) {
+        warning_at(object_place(s->obj, 0, 0), 16,
+                   "Symbol %s not defined in a small data section but could be short referenced.",
+                   s->name);
+        warning_at(object_place(obj, 0, 0), 0, "...Defined in %s", obj->name);
+    }
     list_symbol(s);
     s->bind = p[12] >> 4;
     s->type = p[12] & 15;
@@ -222,6 +236,7 @@ static void define(struct symbol *s, struct object *obj, const unsigned char *p)
 
 /* A common S of OBJ: the symbol at P of its symbol table.  Of several the
    largest counts.
+   One in small data takes the place of one that is not, whatever its size.
  */
 static void add_common(struct symbol *s, struct object *obj, const unsigned char *p, int small)
 {
@@ -229,15 +244,21 @@ static void add_common(struct symbol *s, struct object *obj, const unsigned char
     if (size <= opt.gpsize)
         small = 1;
     if (!opt.relocatable || opt.force_common)
-        layout_common_slot(obj, small);
+        layout_common_slot(obj, small)->has_small |= small;
     if (s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON)
         return;
-    if (opt.warn_common && s->kind == SYM_COMMON) {
-        warning_at(object_place(obj, 0, 0), 20, "Common symbol %s is multiply defined", s->name);
-        warning_at(object_place(s->obj, 0, 0), 0, "...First defined in %s", s->obj->name);
-    }
-    if (s->kind == SYM_COMMON && size < s->size)
+    if (opt.warn_common && s->kind == SYM_COMMON)
+        warn_common(s, obj);
+    if (!align && !small)
+        for (align = 16; align > size; align /= 2)
+            ;
+    if (s->kind == SYM_COMMON && small <= s->small && size <= s->size)
         return;
+    if (s->kind == SYM_COMMON && small < s->small) {
+        if (opt.warn_common)
+            warn_common(s, obj);
+        internal_error("A common of small data cannot leave it");
+    }
     list_symbol(s);
     s->kind = SYM_COMMON;
     s->bind = STB_GLOBAL;

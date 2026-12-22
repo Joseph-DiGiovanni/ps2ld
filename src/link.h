@@ -54,13 +54,13 @@ struct insec {
     uint32_t full_size;         /* what it was before functions were left out */
     uint32_t grown;             /* how much of the size is behind the contents */
     const unsigned char *data;  /* NULL until they are read */
-    int is_relocated;           /* they are, as those of a table of overlays */
     unsigned *tables;           /* the sections with its relocations */
     size_t ntables;
     const unsigned char *rel;   /* the relocations of the object */
     size_t nrel;
     size_t *ends;               /* how many there are up to the end of each table */
     unsigned char *dropped;     /* those that a relocatable output is without */
+    struct insec *names;        /* of a table of overlays, the section with their names */
     struct slot *slot;          /* where it is placed, or NULL */
     uint32_t addr;
     struct func *funcs;         /* the functions in it, for -strip-unused */
@@ -119,8 +119,6 @@ struct object {
     unsigned char *gone;        /* which of those are left out, or NULL */
     struct insec **stabs;       /* its sections of stabs, whatever their type */
     size_t nstabs;
-    struct insec **overlays;    /* its tables of the overlays, which are not among SECS */
-    size_t noverlays;
     const unsigned char *mdebug;    /* its symbolic header */
     unsigned mdebug_index;          /* the section it is from */
     const unsigned char *mdebug_all;    /* all of that, once it has been read */
@@ -179,6 +177,8 @@ struct slot {
     int keep;
     struct insec **secs;
     size_t nsecs;
+    int has_small;              /* a section of small data is in it, or a small
+                                   common was meant for it */
     uint32_t addr, size, align;
 };
 
@@ -201,8 +201,7 @@ struct phdr {
     struct phdr *next;
     const char *name;
     uint32_t type, flags;
-    struct expr *at;
-    struct place place;
+    uint32_t at;                /* its load address if it is not 0 */
     uint32_t offset, paddr;     /* in the file and in memory */
 };
 
@@ -218,16 +217,23 @@ struct outsec {
     const struct object *named_by;  /* the object an orphan has its name from, or NULL */
     int has_phdr;               /* its program header is given: */
     struct phdr *phdr;          /* the last one named, or NULL for none */
+    const struct outsec *like;  /* the output section of the script an orphan
+                                   was placed after for its type and flags */
     struct overlay *overlay;
     /* The result. */
     uint32_t type, flags, addr, lma, size, align;
     int filled;                 /* an input section was placed in it, */
     int has_data;               /* one with contents, */
     int has_overlay;            /* one of an overlay of the vector units */
+    int mixed;                  /* they are not of one type */
+    int has_sections;           /* a section with contents was */
+    int has_values;             /* data of the script are */
+    int anchored;               /* the script assigns something in it */
     uint32_t offset;            /* in the file */
     unsigned index;             /* its section header, or 0 */
     uint32_t nrel, rel_offset;  /* its relocations in a relocatable file */
     int has_rels;               /* it has such, if maybe none that is left */
+    const struct outsec *names; /* of tables of overlays, that with their names, or NULL */
 };
 
 struct overlay {
@@ -247,6 +253,5 @@ struct item {
 extern struct item *items;
 
 extern struct phdr *phdrs;
-uint32_t layout_eval(const struct expr *e, struct place at);
 
 #endif

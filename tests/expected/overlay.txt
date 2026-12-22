@@ -1,5 +1,1 @@
-status 1
-ps2ld 2.3.7.513 @ ps2ld
-x.c(1) : error: L0034:Error while outputting section ".data"
-x.c(1) : error: ...outputting contribution from "0.o"
-ps2ld : Internal Error : The contents of a section are outside the output file
+status 0

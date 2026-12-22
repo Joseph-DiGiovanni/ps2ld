@@ -17,9 +17,6 @@ extern unsigned char layout_reginfo[];
 /* Say there that the global pointer is GP. */
 void layout_set_gp(uint32_t gp);
 
-/* Whether any section is for an overlay in the memory of the vector units. */
-extern int layout_overlays;
-
 /* Whether the script has a slot for S. */
 int layout_has_slot(const struct insec *s);
 /* Put S in the slot that takes it. */

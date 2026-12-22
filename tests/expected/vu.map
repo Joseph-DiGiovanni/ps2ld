@@ -10,3 +10,4 @@ Address  Size     Align Out     In      File    Symbol
 00100018 00000014     8                 0.o
 0010001c 00000004     0                         q
 0010002c 00000000     1         <default>
+00100010 00000000     0                         _gp

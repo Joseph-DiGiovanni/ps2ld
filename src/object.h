@@ -62,8 +62,6 @@ void object_overwrite(const char *path, const struct buf *output);
 /* Read the contents of S, which is one of an object. */
 const unsigned char *object_contents(const struct insec *s);
 
-/* The number of entries that S, a table of overlays, says it has. */
-unsigned object_count_overlays(const struct insec *s);
 /* The strings in the section that S links to, of which there are SIZE bytes.  The contents
    of S itself are at P. */
 const char *object_linked_strings(const struct insec *s, const unsigned char *p, size_t *size);

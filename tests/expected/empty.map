@@ -25,3 +25,4 @@ Address  Size     Align Out     In      File    Symbol
 0010005c 00000006     4 .sdata
 0010005c 00000006     4         <default>
 0010005c 00000006     4                 0.o
+00000005 00000000     0                         y

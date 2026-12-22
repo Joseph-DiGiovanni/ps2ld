@@ -141,7 +141,8 @@ static uint32_t make_phdrs(uint32_t offset, uint32_t start, uint32_t end, uint32
         struct segment *g = add_segment(align_up(offset, PAGE));
         g->type = p->type;
         g->flags = p->flags;
-        g->addr = g->lma = p->at ? layout_eval(p->at, p->place) : start;
+        g->addr = start;
+        g->lma = p->at ? p->at : start;
         g->filesz = data_end - start;
         g->memsz = end - start;
         p->offset = g->offset;
@@ -156,39 +157,75 @@ static uint32_t make_phdrs(uint32_t offset, uint32_t start, uint32_t end, uint32
     return offset;
 }
 
-/* All loaded sections are in one segment, which starts at the lowest
-   address that is not 0 and ends with the last section. */
+static void extend_segment(struct segment *g, const struct outsec *o)
+{
+    uint32_t end = o->lma + o->size - g->lma;
+    g->flags |= segment_flags(o);
+    g->align = max_of(g->align, o->align);
+    g->memsz = end;
+    if (o->has_data)
+        g->filesz = end;
+}
+
+/* Sections are kept in one segment as long as they are close together and
+   their addresses differ from those they are loaded to by the same. Those of
+   overlays begin their own. */
+static int compare_lma(const void *a, const void *b)
+{
+    const struct outsec *x = *(struct outsec *const *)a, *y = *(struct outsec *const *)b;
+    return x->lma != y->lma ? (x->lma > y->lma) - (x->lma < y->lma) :
+           (x->index > y->index) - (x->index < y->index);
+}
+
 static uint32_t make_segments(void)
 {
-    struct segment *g = add_segment(PAGE);
-    const struct outsec *last = NULL, *last_data = NULL;
-    uint32_t base = 0;
-    size_t i;
-    for (i = 0; i < nouts; i++)
-        if (is_loaded(outs[i]) && !outs[i]->phdr && outs[i]->lma && (!base || outs[i]->lma < base))
-            base = outs[i]->lma;
-    g->lma = g->addr = base;
-    g->flags = PF_R;
+    struct outsec **v = xcalloc(nouts, sizeof *v);
+    size_t *in = xcalloc(nouts, sizeof *in);
+    struct segment *g = NULL;
+    size_t i, n = 0;
+    uint32_t end = EHDR_SIZE, first = 0, last = 0, last_data = 0;
+    int named = 0;
     for (i = 0; i < nouts; i++) {
         struct outsec *o = outs[i];
-        if (!is_loaded(o) || o->phdr)
+        if (!o->phdr) {
+            if (is_loaded(o))
+                v[n++] = o;
             continue;
-        g->flags |= segment_flags(o);
-        g->align = max_of(g->align, o->align);
-        if (!last || o->lma >= last->lma)
-            last = o;
-        if (o->has_data && (!last_data || o->lma >= last_data->lma))
-            last_data = o;
+        }
+        /* The last one tells where the contents end if it has any. */
+        if (!named || o->addr + o->size > last) {
+            last = o->addr + o->size;
+            if (o->has_data)
+                last_data = last;
+        }
+        if (!named || o->addr < first)
+            first = o->addr;
+        named = 1;
     }
-    g->offset = align_up(EHDR_SIZE + PHDR_SIZE, g->align);
-    if (last)
-        g->memsz = (last->lma ? last->lma - base : 0) + last->size;
-    if (last_data)
-        g->filesz = (last_data->lma ? last_data->lma - base : 0) + last_data->size;
-    for (i = 0; i < nouts; i++)
-        if (is_loaded(outs[i]) && !outs[i]->phdr)
-            outs[i]->offset = g->offset + (outs[i]->lma - base);
-    return make_phdrs(g->offset + g->filesz, 0, 0, 0);
+    qsort(v, n, sizeof *v, compare_lma);
+    for (i = 0; i < n; i++) {
+        struct outsec *o = v[i];
+        if (!g || o->lma - (g->lma + g->memsz) > PAGE ||
+            o->lma - g->lma != o->addr - g->addr || (o->overlay && (o->size || o->filled))) {
+            g = add_segment(0);
+            g->lma = o->lma;
+            g->addr = o->addr;
+        }
+        extend_segment(g, o);
+        o->offset = o->lma - g->lma;
+        in[i] = nsegments - 1;
+    }
+    for (i = 0; i < nsegments; i++) {
+        g = &segments[i];
+        g->offset = align_up(end, g->align);
+        end = g->offset + g->filesz;
+    }
+    for (i = 0; i < n; i++)
+        v[i]->offset += segments[in[i]].offset;
+    free(in);
+    free(v);
+    end = make_phdrs(end, first, last, last_data);
+    return end;
 }
 
 /* The end of the file so far. */
@@ -353,6 +390,7 @@ static void write_outsec(const struct outsec *o)
                 fill_gap(o, s->addr, s->value, fill);
             break;
         case STMT_SLOT:
+            fill_gap(o, s->addr, s->slot->addr, fill);
             write_slot(s->slot, fill);
             break;
         case STMT_DATA:
@@ -388,7 +426,8 @@ static void list_slot(const struct slot *t)
 static void list_outsec(const struct outsec *o)
 {
     const struct stmt *s;
-    if (!o->has_data)
+    /* The table of the overlays counts as contents, for which there is no place. */
+    if (!o->has_data && o->type == SHT_NOBITS)
         return;
     for (s = o->stmts; s; s = s->next)
         if (s->kind == STMT_SLOT)
@@ -415,10 +454,6 @@ static void merge_stabs(struct insec **stab)
     *stab = s;
     /* The places of its relocations count from its own start. */
     s->addr = 0;
-    if (s->is_relocated) {
-        stabs_merge(s, s->data);
-        return;
-    }
     read_section(s);
     p = xmalloc((size_t)s->size + 1);
     if (s->size)
@@ -426,38 +461,6 @@ static void merge_stabs(struct insec **stab)
     relocate(s, p);
     stabs_merge(s, p);
     free(p);
-}
-
-/* The table of the overlays, and the names that its entries have. */
-static struct buf overlay_table;
-static struct strings overlay_names;
-
-/* Add the tables of OBJ.  Their entries get names of the output, instead of those of the
-   object, and may go on in zeros. */
-static void add_overlays(struct object *obj)
-{
-    size_t i, k;
-    for (i = 0; i < obj->noverlays; i++) {
-        struct insec *s = obj->overlays[i];
-        const unsigned char *data = object_contents(s);
-        size_t n = object_count_overlays(s), size = n * OVERLAY_SIZE, names_size;
-        unsigned char *p = xcalloc(size > s->size ? size : s->size, 1);
-        const char *names;
-        if (s->size)
-            memcpy(p, data, s->size);
-        object_read_relocs(s);
-        relocate(s, p);
-        /* It may be one of stabs as well. */
-        s->data = p;
-        s->is_relocated = 1;
-        names = object_linked_strings(s, p, &names_size);
-        for (k = 0; k < n; k++) {
-            uint32_t name = get_le32(p + k * OVERLAY_SIZE);
-            size_t at = buf_put(&overlay_table, p + k * OVERLAY_SIZE, OVERLAY_SIZE);
-            put_le32(overlay_table.p + at,
-                     strings_put(&overlay_names, name < names_size ? names + name : ""));
-        }
-    }
 }
 
 /* Whether the output has symbolic debugging information. */
@@ -485,7 +488,6 @@ static void write_sections(void)
             printf("%s\n", obj->path);
         object_rewind(obj);
         write_placed(obj);
-        add_overlays(obj);
         for (k = 0; stabs_kept() && k < obj->nstabs; k++)
             merge_stabs(&obj->stabs[k]);
         if (with_mdebug)
@@ -779,8 +781,13 @@ static void write_program_headers(void)
 /* The header of O. */
 static void outsec_header(const struct outsec *o)
 {
-    section_header(o->name, o->type, o->flags, o->addr, o->offset, o->size, 0, 0, o->align,
-                   o->type == SHT_MIPS_REGINFO);
+    uint32_t flags = o->flags, link = 0, entsize = o->type == SHT_MIPS_REGINFO;
+    if (!o->size && o->type == SHT_NOBITS && (o->anchored || o->overlay))
+        flags |= SHF_ALLOC;
+    if (o->names)
+        link = o->names->index;
+    section_header(o->name, o->type, flags, o->addr, o->offset, o->size, link, 0, o->align,
+                   entsize);
 }
 
 /* Place O in the file at END or behind.  Returns where it ends. */
@@ -788,25 +795,6 @@ static uint32_t append_outsec(struct outsec *o, uint32_t end)
 {
     o->offset = align_up(end, o->align);
     return o->offset + o->size;
-}
-
-/* Where the table of the overlays and their names are. */
-static uint32_t overlay_table_offset, overlay_names_offset;
-
-/* They are there if any section is for an overlay, even without entries. */
-static void append_overlays(void)
-{
-    overlay_table_offset = append(overlay_table.p, overlay_table.len, 4);
-    strings_put(&overlay_names, "");
-    overlay_names_offset = append(overlay_names.buf.p, overlay_names.buf.len, 1);
-}
-
-static void overlay_headers(void)
-{
-    section_header(".DVP.ovlytab", SHT_DVP_OVERLAY_TABLE, SHF_WRITE, 0, overlay_table_offset,
-                   (uint32_t)overlay_table.len, nheaders + 1, 0, 4, OVERLAY_SIZE);
-    section_header(".DVP.ovlystrtab", SHT_STRTAB, SHF_WRITE, 0, overlay_names_offset,
-                   (uint32_t)overlay_names.buf.len, 0, 0, 1, 0);
 }
 
 /* Print the names of the files that are read again for their local symbols, which
@@ -872,8 +860,6 @@ void output_write(void)
         for (i = 0; i < nobjects; i++)
             object_reread_symbols(objects[i]);
     n = nindexes + with_mdebug + 1;
-    if (layout_overlays)
-        n += 2;
     if (end > MAX_FILE && !opt.no_keep_memory)
         fatal(0, TOO_LARGE);
     if (opt.trace)
@@ -908,8 +894,6 @@ void output_write(void)
         n += 2 + has_stab_rels;
         append_stabs();
     }
-    if (layout_overlays)
-        append_overlays();
     /* The end of the relocations of stabs that are left out is the size in the empty
        header. */
     if (has_stab_rels && !stabs_any())
@@ -929,8 +913,6 @@ void output_write(void)
         append(mdebug.p, mdebug.len, 4);
         section_header(".mdebug", SHT_MIPS_DEBUG, 0, 0, offset, (uint32_t)mdebug.len, 0, 0, 4, 1);
     }
-    if (layout_overlays)
-        overlay_headers();
     if (stabs_any())
         stabs_headers(n + 1);
     if (!opt.strip_all)

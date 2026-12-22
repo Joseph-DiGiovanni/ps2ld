@@ -1,5 +1,8 @@
 Address  Size     Align Out     In      File    Symbol
 =================================================================
+UNDEFINED
+                                                one 
+                                                two 
 00000000 00000000     1 .reginfo
 00000000 00000000     1         .reginfo
 00000000 00000000     1         <default>

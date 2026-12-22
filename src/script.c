@@ -295,6 +295,7 @@ static void data(struct outsec *o, unsigned width)
     s->expr = expr_parse();
     expect(')', "Expecting ) after operand");
     add_stmt(o, s);
+    o->has_data = o->has_values = 1;
 }
 
 static const struct {
@@ -617,7 +618,6 @@ static void program_header(void)
             fatal(0, "Phdr name replication");
     p = xcalloc(1, sizeof *p);
     p->name = take_name();
-    p->place = msg_place;
     *tail = p;
     for (i = 0; i < ARRAY_SIZE(types) && !lex_is(types[i]); i++)
         ;
@@ -633,7 +633,7 @@ static void program_header(void)
         } else if (lex_is("AT")) {
             lex_next();
             expect('(', "Missing (");
-            p->at = expr_number(expr_parse_constant());
+            p->at = expr_parse_constant();
             expect(')', "Expected ) after AT operand");
         } else if (lex_is("FLAGS")) {
             lex_next();

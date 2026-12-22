@@ -1,0 +1,3 @@
+status 0
+ps2ld 2.3.7.513 @ ps2ld
+Command line : warning: L0025:Lots of sections are not found in linker script. eg .text.100

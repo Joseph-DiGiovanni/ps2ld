@@ -197,7 +197,8 @@ const char *object_string(const struct object *obj, uint32_t offset)
 
 struct insec *object_section(const struct object *obj, unsigned i)
 {
-    return i < obj->nsecs ? obj->secs[i] : NULL;
+    struct insec *s = i < obj->nsecs ? obj->secs[i] : NULL;
+    return s && s->type != SHT_STRTAB ? s : NULL;
 }
 
 /* What there is outside of the names of sections. */
@@ -365,34 +366,43 @@ static int is_stab(const struct insec *s)
     return !strcmp(s->name, ".stab");
 }
 
+static struct insec *new_section(struct object *obj, unsigned i, uint32_t type, uint32_t flags)
+{
+    const unsigned char *sh = obj->headers + i * SHDR_SIZE;
+    struct insec *s = xcalloc(1, sizeof *s);
+    s->obj = obj;
+    s->index = i;
+    s->name = object_section_name(obj, i);
+    s->type = type;
+    s->flags = flags;
+    s->size = get_le32(sh + 20);
+    s->align = get_le32(sh + 32);
+    return s;
+}
+
 static void add_section(struct object *obj, unsigned i, const unsigned char *sh, const char *name)
 {
     struct insec *s;
     uint32_t type = get_le32(sh + 4);
+    unsigned link = section_link(sh);
     int is_linked = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_DVP_OVERLAY_TABLE ||
                     type == SHT_DVP_OVERLAY || type == SHT_MIPS_REGINFO;
     if (!is_linked && strcmp(name, ".stab"))
         return;
-    s = xcalloc(1, sizeof *s);
-    s->obj = obj;
-    s->index = i;
-    s->name = name;
-    s->type = type;
-    s->flags = get_le32(sh + 8) & SHF_KNOWN;
-    s->size = get_le32(sh + 20);
-    s->align = get_le32(sh + 32);
+    s = new_section(obj, i, type, get_le32(sh + 8) & SHF_KNOWN);
     /* Stabs of any type are merged if there are any that are linked. */
     if (is_stab(s)) {
         obj->stabs = grow(obj->stabs, obj->nstabs, sizeof *obj->stabs);
         obj->stabs[obj->nstabs++] = s;
     }
-    if (type == SHT_DVP_OVERLAY_TABLE) {
-        obj->overlays = grow(obj->overlays, obj->noverlays, sizeof *obj->overlays);
-        obj->overlays[obj->noverlays++] = s;
+    if (!is_linked)
         return;
+    obj->secs[i] = s;
+    if (type == SHT_DVP_OVERLAY_TABLE && link && link < obj->nsecs) {
+        s->names = new_section(obj, link, SHT_STRTAB, 0);
+        if (link != i)
+            obj->secs[link] = s->names;
     }
-    if (is_linked)
-        obj->secs[i] = s;
 }
 
 /* The number of entries of the table with header SH, which are SIZE bytes. */
@@ -400,11 +410,6 @@ static unsigned count_entries(const unsigned char *sh, unsigned size)
 {
     uint32_t entsize = get_le32(sh + 36);
     return get_le32(sh + 20) / (entsize ? entsize : size);
-}
-
-unsigned object_count_overlays(const struct insec *s)
-{
-    return count_entries(s->obj->headers + s->index * SHDR_SIZE, OVERLAY_SIZE);
 }
 
 /* The number of relocations in the table with header SH of OBJ.  If that says that they are
@@ -749,9 +754,6 @@ static void read_symbols(struct object *obj)
 static struct insec *relocated_section(const struct object *obj, unsigned i)
 {
     size_t k;
-    for (k = 0; k < obj->noverlays; k++)
-        if (obj->overlays[k]->index == i)
-            return obj->overlays[k];
     for (k = 0; k < obj->nstabs; k++)
         if (obj->stabs[k]->index == i)
             return obj->stabs[k];

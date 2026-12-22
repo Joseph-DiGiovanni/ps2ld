@@ -4,6 +4,7 @@ status 0
 0.o
 1.o
 ps2ld 2.3.7.513 @ ps2ld
+Command line : warning: L0026:Unable to find a similar section to ".bss". Adding it to end of link.
 x.c(1) : warning: L0019:Symbol '_start' multiply defined.
 x.c(1) : warning: ...First in 0.o
 x.c(1) : warning: ...and now in 1.o.

@@ -75,9 +75,20 @@ static void write_map(FILE *f)
 {
     const struct item *i;
     const struct stmt *s;
+    const struct symbol *y;
+    int any = 0;
     fputs("Address  Size     Align Out     In      File    Symbol\r\n"
           "=================================================================\r\n", f);
     collect_symbols();
+    for (y = symbols; y; y = y->next)
+        if (y->kind == SYM_UNDEFINED) {
+            if (!any)
+                fputs("UNDEFINED\r\n", f);
+            any = 1;
+            fprintf(f, "%48s", "");
+            put_name(f, y->name);
+            fputs(" \r\n", f);
+        }
     for (i = items; i; i = i->next) {
         const struct outsec *o = i->out;
         if (!o)
@@ -88,6 +99,9 @@ static void write_map(FILE *f)
                 slot(f, s->slot, s->slot->section);
         slot(f, &o->rest, "<default>");
     }
+    for (y = symbols; y; y = y->next)
+        if (y->kind == SYM_ABSOLUTE)
+            symbol(f, y->value, y);
 }
 
 void map_write(void)

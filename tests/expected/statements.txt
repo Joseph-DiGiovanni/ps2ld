@@ -1,1 +1,3 @@
 status 0
+ps2ld 2.3.7.513 @ ps2ld
+Command line : warning: L0026:Unable to find a similar section to ".bss". Adding it to end of link.

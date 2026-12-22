@@ -44,13 +44,16 @@ void layout_set_gp(uint32_t gp)
 }
 
 /* Note that O holds a section of TYPE and FLAGS.  Of several types that of
-   register information counts, then that of an overlay, and no bits last. */
+   register information counts, then that of an overlay, and that of the table of
+   them and no bits last. */
 static void add_contents(struct outsec *o, uint32_t type, uint32_t flags)
 {
     static const uint32_t order[] = {
-        SHT_NOBITS, SHT_PROGBITS, SHT_DVP_OVERLAY, SHT_MIPS_REGINFO
+        SHT_NOBITS, SHT_STRTAB, SHT_DVP_OVERLAY_TABLE, SHT_PROGBITS, SHT_DVP_OVERLAY,
+        SHT_MIPS_REGINFO
     };
     size_t i;
+    o->mixed |= o->filled && o->type != type;
     for (i = ARRAY_SIZE(order); i-- > 0 && order[i] != o->type;)
         if (order[i] == type)
             o->type = type;
@@ -70,7 +73,9 @@ static void add_to_slot(struct slot *t, struct insec *s)
 {
     append_section(t, s);
     add_contents(t->out, s->type, s->flags);
-    t->out->has_data |= s->type == SHT_PROGBITS || s->type == SHT_MIPS_REGINFO;
+    t->has_small |= (s->flags & SHF_MIPS_GPREL) != 0;
+    if (s->type == SHT_PROGBITS || s->type == SHT_MIPS_REGINFO)
+        t->out->has_data = t->out->has_sections = 1;
 }
 
 static int slot_matches_file(const struct slot *t, const struct object *obj)
@@ -114,15 +119,104 @@ static int is_variant(const struct insec *s, const struct outsec *out)
     return n && a && b && !strcmp(a, b);
 }
 
+/* What sections hold, in the order they are best laid out in. */
+enum class { CLASS_CODE, CLASS_CONST, CLASS_DATA, CLASS_SDATA, CLASS_SBSS, CLASS_BSS };
+
+/* Whether sections of TYPE are taken for ones without contents.  Those of the
+   overlays of the vector units and their table are. */
+static int is_empty(uint32_t type)
+{
+    return type != SHT_PROGBITS && type != SHT_MIPS_REGINFO;
+}
+
+static enum class classify(uint32_t type, uint32_t flags)
+{
+    if (flags & SHF_EXECINSTR)
+        return CLASS_CODE;
+    if (!(flags & SHF_WRITE))
+        return CLASS_CONST;
+    if (flags & SHF_MIPS_GPREL)
+        return is_empty(type) ? CLASS_SBSS : CLASS_SDATA;
+    return is_empty(type) ? CLASS_BSS : CLASS_DATA;
+}
+
+/* What the output sections before a place are. */
+struct before {
+    int over;                   /* one is not code */
+    int data;                   /* one holds data that are not small, */
+    int small_bss;              /* and one small data without contents */
+};
+
+/* Whether an orphan of class C goes before the output section O: once there is
+   anything else the code is over, and once there are data the constants are. */
+static int goes_before(enum class c, const struct outsec *o, const struct before *b)
+{
+    int small = (o->flags & SHF_MIPS_GPREL) != 0, nobits = !o->has_sections;
+    int is_code = o->flags & SHF_EXECINSTR && !b->over;
+    int is_writable = o->flags & SHF_WRITE && o->flags & SHF_ALLOC;
+    int is_const = !is_writable && !b->data;
+    /* One of small commons only has no flags of memory yet; code goes behind it. */
+    if (!(o->flags & SHF_ALLOC) && (!small || c == CLASS_CODE))
+        return 0;
+    switch (c) {
+    case CLASS_CODE:
+        return !(o->flags & SHF_EXECINSTR);
+    case CLASS_CONST:
+        return !is_code && is_writable;
+    case CLASS_DATA:
+    case CLASS_SDATA:
+        return !is_code && !is_const && (small || nobits);
+    default:
+        return !small && (nobits || b->small_bss);
+    }
+}
+
+static void note_before(struct before *b, const struct outsec *o)
+{
+    uint32_t flags = b->over ? o->flags & ~(uint32_t)SHF_EXECINSTR : o->flags;
+    b->data |= classify(o->type, flags) == CLASS_DATA;
+    /* These do not have to be writable, and may be code. */
+    b->small_bss |= o->flags & SHF_MIPS_GPREL && !o->has_sections;
+    b->over |= !(o->flags & SHF_EXECINSTR);
+}
+
+/* The place for the orphan S among the classes. */
+static struct item **place_by_class(const struct insec *s)
+{
+    enum class c = classify(s->type, s->flags);
+    struct item **i, **end = NULL;
+    struct before b = {0};
+    for (i = &items; *i; i = &(*i)->next) {
+        const struct outsec *o = (*i)->out;
+        if (!o)
+            continue;
+        if (o->filled || o->flags) {
+            if (goes_before(c, o, &b))
+                return end ? end : &items;
+            if (o->flags & SHF_ALLOC)
+                note_before(&b, o);
+        }
+        end = &(*i)->next;
+    }
+    return c < CLASS_SBSS ? end : NULL;
+}
+
 /* An output section for S, which nothing in the script takes.  It goes
    after the first run of output sections of the script with the same type
    and flags, or after the first one S is a variant of by name.
-   Without one it goes to the end.
+   Without one it goes before the sections of the classes laid out after
+   its own, or to the end.
  */
 static struct outsec *add_orphan(const struct insec *s)
 {
     struct outsec *o = layout_new_outsec(s->name);
     struct item *new = xcalloc(1, sizeof *new), **i, **at = NULL;
+    static unsigned n;
+    /* Those that overlay each other do not count. */
+    if (s->type != SHT_DVP_OVERLAY && n++ == 100) {
+        warning(25, "Lots of sections are not found in linker script. eg %s", s->name);
+        n = 0;
+    }
     o->orphan = 1;
     o->named_by = s->obj;
     new->out = o;
@@ -130,8 +224,11 @@ static struct outsec *add_orphan(const struct insec *s)
         const struct outsec *p = (*i)->out;
         if (!p)
             continue;
-        if (!p->orphan && p->type == s->type && p->flags == s->flags)
+        if (s->obj && !p->orphan && p->filled && !p->mixed && p->type == s->type &&
+            p->flags == s->flags)
         {
+            if (!at)
+                o->like = p;
             at = &(*i)->next;
         } else if (at) {
             break;
@@ -141,11 +238,18 @@ static struct outsec *add_orphan(const struct insec *s)
         if ((*i)->out && is_variant(s, (*i)->out))
             at = &(*i)->next;
     if (!at)
+        at = place_by_class(s);
+    if (!at) {
+        warning(26, "Unable to find a similar section to \"%s\". Adding it to end of link.",
+                s->name);
+        /* It is in no program header of the script. */
+        o->has_phdr = 1;
+    }
+    if (!at)
         at = i;
     new->next = *at;
     *at = new;
-    /* One made for a common is not in memory until it holds any. */
-    add_contents(o, s->type, s->obj ? s->flags : 0);
+    add_contents(o, s->type, s->flags);
     return o;
 }
 
@@ -162,8 +266,6 @@ static struct slot *take_slot(const struct insec *s)
     return &o->rest;
 }
 
-int layout_overlays;
-
 int layout_has_slot(const struct insec *s)
 {
     return find_slot(s->obj, s->name) != NULL;
@@ -171,8 +273,11 @@ int layout_has_slot(const struct insec *s)
 
 void layout_place(struct insec *s)
 {
-    layout_overlays |= s->type == SHT_DVP_OVERLAY;
+    if (s->names)
+        layout_place(s->names);
     add_to_slot(take_slot(s), s);
+    if (s->names && !s->slot->out->names)
+        s->slot->out->names = s->names->slot->out;
 }
 
 void layout_place_reginfo(struct insec *s)
@@ -294,9 +399,9 @@ void layout_place_own(void)
         place_commons();
 }
 
-/* The location counter, the output section it is in, whether anything has moved in this pass, and the place of
-   the first expression in it that has no value, or whose value the location
-   counter cannot take. */
+/* The location counter, the output section it is in, whether anything has moved in this
+   pass, and the place of the first expression in it that has no value, or whose value
+   the location counter cannot take. */
 static uint32_t dot;
 static struct outsec *in;
 static int changed;
@@ -322,6 +427,7 @@ struct insec *layout_anchor(struct outsec *o)
 {
     const struct stmt *s = o->stmts;
     struct slot *t;
+    o->anchored = 1;
     while (s && s->kind != STMT_SLOT)
         s = s->next;
     t = s ? s->slot : &o->rest;
@@ -366,13 +472,6 @@ static uint32_t eval(const struct expr *e, struct place at, uint32_t other)
     return other;
 }
 
-uint32_t layout_eval(const struct expr *e, struct place at)
-{
-    uint32_t v = eval(e, at, 0);
-    check_values();
-    return v;
-}
-
 static void assign(struct stmt *s)
 {
     struct value v;
@@ -383,18 +482,21 @@ static void assign(struct stmt *s)
         return;
     }
     if (s->sym) {
+        uint32_t value = v.sec ? v.v - v.sec->addr : v.v;
+        if (in && (v.sec || value != s->value))
+            in->anchored = 1;
         set_section(s, v.sec);
         s->sym->sec = s->sec;
-        set(&s->value, v.sec ? v.v - v.sec->addr : v.v);
+        set(&s->value, value);
         s->sym->value = s->value;
         s->sym->kind = v.sec ? SYM_OUTSEC : SYM_ABSOLUTE;
         return;
     }
-    /* It only moves forward. */
-    if (v.v < dot)
-        no_value(s->place);
-    else
+    /* It only moves forward, and stays where it is outside of a section. */
+    if (v.v >= dot)
         dot = v.v;
+    else if (in)
+        no_value(s->place);
     set(&s->value, v.v);
 }
 
@@ -420,9 +522,13 @@ static void align_outsec(struct outsec *o)
 static void layout_slot(struct slot *t)
 {
     size_t i;
+    /* The slot is aligned as a whole. */
+    dot = align_up(dot, t->align);
     set(&t->addr, dot);
     for (i = 0; i < t->nsecs; i++) {
         struct insec *s = t->secs[i];
+        if (!s->align)
+            internal_error("The alignment of a section is zero");
         dot = align_up(dot, s->align);
         set(&s->addr, dot);
         dot += s->size;
@@ -435,12 +541,16 @@ static void layout_outsec(struct outsec *o)
     struct overlay *v = o->overlay;
     struct stmt *s;
     uint32_t back = dot, end;
+    /* What takes no memory is not in the address space. */
+    int apart = o->size && !(o->flags & SHF_ALLOC);
     if (v)
         dot = v->addr;
     if (o->has_overlay)
         dot = 0;
     else if (o->addr_expr)
         dot = eval(o->addr_expr, o->place, dot);
+    else if (apart)
+        dot = 0;
     else
         dot = align_up(dot, o->align);
     in = o;
@@ -477,6 +587,31 @@ static void begin_overlay(struct overlay *v)
     v->end = v->addr;
 }
 
+static uint32_t slot_flags(const struct slot *t)
+{
+    uint32_t flags = t->has_small ? SHF_MIPS_GPREL : 0;
+    size_t i;
+    for (i = 0; i < t->nsecs; i++)
+        flags |= t->secs[i]->flags;
+    return flags;
+}
+
+/* Take back the flags of commons that ended up elsewhere, and count the
+   data of the script. */
+static void settle_flags(struct outsec *o)
+{
+    const struct stmt *s;
+    if (o->has_values && (o->type == SHT_NOBITS || o->type == SHT_STRTAB ||
+                          o->type == SHT_DVP_OVERLAY_TABLE))
+        o->type = SHT_PROGBITS;
+    if (o->orphan)
+        return;
+    o->flags = slot_flags(&o->rest) | (o->has_values ? SHF_ALLOC : 0);
+    for (s = o->stmts; s; s = s->next)
+        if (s->kind == STMT_SLOT)
+            o->flags |= slot_flags(s->slot);
+}
+
 uint32_t layout_end;
 
 /* More passes than any layout that settles takes. */
@@ -489,12 +624,14 @@ void layout_run(void)
     int passes = 0, next = 1;
     uint64_t seen = 0;
     for (i = items; i; i = i->next)
-        if (i->out)
+        if (i->out) {
+            settle_flags(i->out);
             align_outsec(i->out);
+        }
     do {
         changed = 0;
         failed.file = NULL;
-        trace = 0;
+        trace = (uint64_t)changed;
         dot = 0;
         in = NULL;
         for (i = items; i; i = i->next) {

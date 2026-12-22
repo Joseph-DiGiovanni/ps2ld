@@ -365,6 +365,8 @@ CASES = [
     ('print-map', [ALL], script('.data : { *(.data) }'), ['-M']),
     ('orphans', [ALL], script(''), []),
     ('commons', [one(syms=[COM, SMALL])], script('.bss : { *(.scommon) *(COMMON) }'), []),
+    ('small-common-grows', [one(syms=[('c', 'COM', 4, 4, 1, 1)]),
+                            one(syms=[('c', 'COM', 4, 8, 1, 1)])], None, ['-warn-common']),
     ('commons-g0', [one(syms=[COM, SMALL])], script('.bss : { *(.scommon) *(COMMON) }'), ['-G0']),
     ('fill', [ALL, ALL], script('.data : { *(.rodata) *(.data) . = ALIGN(64); } = 0x1234'), []),
     ('statements', [ALL], script('.data : { a = .; BYTE(1) SHORT(2) LONG(3) QUAD(4) . += 3; '
@@ -466,6 +468,8 @@ CASES = [
     ('stabs-stripped', STABS, None, ['-r', '-S']),
     ('vu-overlays', OVERLAYS, script(''), []),
     ('vu-overlays-relocatable', OVERLAYS, None, ['-r']),
+    ('many-orphans', [one(*[Sec('.text.%d' % n, 't', b'\1\0\0\0') for n in range(101)])],
+     script(''), []),
     ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
      ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
     ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
