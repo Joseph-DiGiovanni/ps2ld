@@ -150,41 +150,44 @@ struct work {
     const struct insec *s;
     unsigned char *p;           /* its contents */
     size_t first, end;          /* the relocations of the table */
+    uint32_t before, behind;    /* how much of the file is around them */
     uint32_t high;              /* the last high half so far, */
     int has_high;               /* if there was any */
 };
 
-/* The word at OFFSET of S, whose contents are at P.  It may begin before them or end behind
-   them, where there are zeros.  This is how many bytes of it there are from the byte *SKIP
-   on. */
-static size_t word_size(const struct insec *s, uint32_t offset, uint32_t *skip)
+/* The word at OFFSET of the section of K.  It may begin before that or end behind it,
+   where there is what is in the file already.  This is how many bytes of it there are
+   from the byte *SKIP on. */
+static size_t word_size(const struct work *k, uint32_t offset, uint32_t *skip)
 {
-    uint32_t size = s->size - s->grown;
-    *skip = offset > 0xfffffffc ? 0 - offset : 0;
-    offset += *skip;
-    return offset >= size ? 0 : size - offset < 4 - *skip ? size - offset : 4 - *skip;
+    int64_t from = (int32_t)offset, to = from + 4;
+    int64_t end = (int64_t)k->s->size - k->s->grown + k->behind;
+    if (from < -(int64_t)k->before)
+        from = -(int64_t)k->before;
+    if (to > end)
+        to = end;
+    *skip = (uint32_t)(from - (int32_t)offset);
+    return to > from ? (size_t)(to - from) : 0;
 }
 
-static uint32_t read_word(const struct insec *s, const unsigned char *p, uint32_t offset)
+static uint32_t read_word(const struct work *k, uint32_t offset)
 {
     unsigned char word[4] = {0};
     uint32_t skip;
-    size_t n = word_size(s, offset, &skip);
-    if (n == 4)
-        return get_le32(p + offset);
+    size_t n = word_size(k, offset, &skip);
     if (n)
-        memcpy(word + skip, p + (uint32_t)(offset + skip), n);
+        memcpy(word + skip, k->p + (int32_t)(offset + skip), n);
     return get_le32(word);
 }
 
-static void write_word(const struct insec *s, unsigned char *p, uint32_t offset, uint32_t w)
+static void write_word(const struct work *k, uint32_t offset, uint32_t w)
 {
     unsigned char word[4];
     uint32_t skip;
-    size_t n = word_size(s, offset, &skip);
+    size_t n = word_size(k, offset, &skip);
     put_le32(word, w);
     if (n)
-        memcpy(p + (uint32_t)(offset + skip), word + skip, n);
+        memcpy(k->p + (int32_t)(offset + skip), word + skip, n);
 }
 
 /* Find the low half that goes with the high half of relocation I: that of
@@ -196,7 +199,7 @@ static int low_half(const struct work *k, size_t i, uint32_t *low)
     for (j = i; j < k->end; j++) {
         if ((get_le32(s->rel + j * REL_SIZE + 4) & 0xff) != R_MIPS_LO16)
             continue;
-        *low = sign_extend(read_word(s, k->p, get_le32(s->rel + j * REL_SIZE)));
+        *low = sign_extend(read_word(k, get_le32(s->rel + j * REL_SIZE)));
         return 1;
     }
     return 0;
@@ -315,12 +318,14 @@ static uint32_t apply(struct work *k, size_t i, uint32_t offset, unsigned type,
     return w;
 }
 
-void relocate(struct insec *s, unsigned char *p)
+void relocate(struct insec *s, unsigned char *p, uint32_t before, uint32_t behind)
 {
     struct work k = {0};
     size_t i, table = 0;
     k.s = s;
     k.p = p;
+    k.before = before;
+    k.behind = behind;
     if (opt.relocatable && s->nrel && !s->dropped)
         s->dropped = xcalloc(s->nrel, 1);
     for (i = 0; i < s->nrel; i++) {
@@ -336,10 +341,9 @@ void relocate(struct insec *s, unsigned char *p)
         k.end = s->ends[table];
         found = !(s->flags & SHF_EXECINSTR && unused_is_cut(s->obj, offset)) &&
                 find_target(s, i, &t);
-        /* One at -1 changes nothing. */
         if (found)
-            write_word(s, p, offset,
-                       apply(&k, i, place, info & 0xff, &t, read_word(s, p, offset)));
+            write_word(&k, offset,
+                       apply(&k, i, place, info & 0xff, &t, read_word(&k, offset)));
         if (opt.relocatable && (!found || t.lost))
             s->dropped[i] = 1;
     }

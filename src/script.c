@@ -8,6 +8,7 @@
    Copyright (c) 2026 Joseph DiGiovanni
    SPDX-License-Identifier: MIT */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -196,7 +197,7 @@ static void add_slot(struct outsec *o, const char *file, const char *section,
     struct stmt *s = new_stmt(STMT_SLOT);
     struct slot *t = xcalloc(1, sizeof *t);
     t->out = o;
-    t->file = file;
+    t->file = file ? file_pattern(file) : NULL;
     t->exclude = exclude;
     t->nexclude = nexclude;
     t->section = section;
@@ -307,17 +308,25 @@ static void input_spec(struct outsec *o, int keep)
     }
 }
 
+/* Add the statement S for WIDTH bytes of data with the VALUE. */
+static void add_data(struct outsec *o, struct stmt *s, unsigned width, struct expr *value)
+{
+    s->width = width;
+    s->expr = value;
+    add_stmt(o, s);
+    o->has_data = o->has_values = 1;
+}
+
 static void data(struct outsec *o, unsigned width)
 {
     struct stmt *s;
+    struct expr *value;
     lex_next();
     expect('(', "Missing (");
     s = new_stmt(STMT_DATA);
-    s->width = width;
-    s->expr = expr_parse();
+    value = expr_parse();
     expect(')', "Expecting ) after operand");
-    add_stmt(o, s);
-    o->has_data = o->has_values = 1;
+    add_data(o, s, width, value);
 }
 
 static const struct {
@@ -575,9 +584,14 @@ static void overlay(void)
         struct outsec *o;
         if (!is_name())
             fatal(0, "Expected overlay section name");
+        if (opt.overlays)
+            layout_part++;
         o = new_outsec(take_name());
         add_item()->out = o;
         load_symbol(o, "start");
+        /* With -sn-overlays each section begins with a number of its own. */
+        if (opt.overlays)
+            add_data(o, new_stmt(STMT_DATA), 4, expr_number(o->part));
         section_body(o, 1);
         load_symbol(o, "stop");
     }
@@ -598,6 +612,7 @@ static void entry(void)
     if (!is_name())
         fatal(0, "Expecting name in ENTRY");
     opt.entry = lex_text;
+    sym_require(lex_text);
     lex_next();
     expect(')', "Missing )");
 }
@@ -736,7 +751,10 @@ static void file_list(const char *command, int is_group)
             input_library(lex_text);
             lex_next();
         } else if (is_file_name()) {
-            input_file(lex_text, 1, is_group);
+            if (is_group)
+                input_archive(lex_text);
+            else
+                input_file(lex_text, 1, 0);
             lex_next();
         } else {
             fatal(0, "Illegal item in %s list", command);
@@ -781,14 +799,18 @@ static void no_cross_references(void)
 static void include(void)
 {
     size_t size;
-    char *path;
+    const char *path;
     unsigned char *text;
     lex_next();
     if (!is_file_name())
         fatal(0, "ProcessInclude file name expected");
-    text = input_find(lex_text, &path, &size);
+    text = read_file(lex_text, &size);
     if (!text)
         fatal(0, "Could not open include file");
+    /* Messages have it as it is written. */
+    path = lex_text;
+    if (opt.trace)
+        printf("%s\n", path);
     lex_next();
     lex_push(path, file_text(text));
     script_commands();
@@ -917,6 +939,18 @@ void script_read_default(void)
 
 void script_defsym(const char *text)
 {
+    /* The "=" needs no spaces and the ";" may be left out. */
+    char *p = xmalloc(strlen(text) * 3 + 2), *to = p;
+    for (; *text; text++) {
+        if (*text == '=')
+            *to++ = ' ';
+        *to++ = *text;
+        if (*text == '=')
+            *to++ = ' ';
+    }
+    *to++ = ';';
+    *to = 0;
+    text = p;
     lex_push("Command line defsym", text);
     script_commands();
     lex_pop();

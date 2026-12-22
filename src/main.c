@@ -21,7 +21,6 @@
 struct options opt;
 
 static int verbose, stats;
-
 /* Whether the files that follow are in a group. */
 static int in_group;
 
@@ -29,6 +28,30 @@ static void usage(void)
 {
     printf("ps2ld version " VERSION " @ %s\n", msg_program);
     printf("\nUsage : ps2ld [options] <files>\n");
+    fputs("-comment             : Keep comment sections\n"
+          "-debug file          : Produce debug log in file specified\n"
+          "-d -dc -dp           : Allocate space for common data even if -r used\n"
+          "-defsym <symbol>=<value>\n"
+          "                     : Define symbol with value\n"
+          "-e <entry> --entry=<entry>\n"
+          "                     : Set entry point\n"
+          "-G<value> --gpsize=<value>\n"
+          "                     : Set maximum size of gp relative variables\n"
+          "-l<file>             : Include library 'lib<file>.a'\n"
+          "-no-keep-memory      : Use less memory when linking\n"
+          "-print-map -M        : Print map file to stdout\n"
+          "-report-unused       : Reports symbols that will be stripped in statcov.txt\n"
+          "-S -strip-debug      : Strips debug info from output\n"
+          "-S-lib               : Strips debug info from libs\n"
+          "-s -strip-all        : Strips symbols and debug info from output\n"
+          "-s-lib               : Strips symbols and debug info from libs\n"
+          "-sn-force-section <section>\n"
+          "                     : Output this section even if empty\n"
+          "-sn-full-map         : Create a verbose map file\n"
+          "-strip-unused        : Strips unused code\n"
+          "-t -trace            : Print name of files as they are opened\n"
+          "--warn-stabs         : Warn if there were stabs problems\n"
+          "-x -discard-all      : Discard local symbols\n", stdout);
 }
 
 static void print_version(void)
@@ -41,6 +64,7 @@ enum action {
     IGNORE, NOT_IMPLEMENTED, SET, CLEAR, HELP, PRINT_VERSION, START_GROUP, END_GROUP, OUTPUT, MAP, SCRIPT,
     ENTRY, UNDEFINED, GPSIZE, LIBRARY, LIBRARY_FILE, LIBRARY_PATH, PATH, DEFSYM, JUST_SYMBOLS,
     RETAIN, SECTION_ADDRESS,
+    BANNER, NOT_SUPPORTED, FORMAT, FORCE_SECTION, RELOCATABLE, STRIP_ALL,
 };
 
 /* How an option takes its operand.  All options can be written with one or
@@ -56,6 +80,8 @@ static const struct option {
     enum form form;
     enum action action;
     int *flag;
+    int code;                   /* of the warning, whose text is */
+    const char *text;
 } option_table[] = {
     {.name = "(", .action = START_GROUP}, {.name = "start-group", .action = START_GROUP},
     {.name = ")", .action = END_GROUP}, {.name = "end-group", .action = END_GROUP},
@@ -65,7 +91,7 @@ static const struct option {
     {.name = "entry", .form = VALUE, .action = ENTRY},
     {.name = "undefined", .form = VALUE, .action = UNDEFINED},
     {.name = "gpsize", .form = VALUE, .action = GPSIZE},
-    {.name = "library", .form = VALUE, .action = LIBRARY_FILE},
+    {.name = "library", .form = VALUE, .action = LIBRARY},
     {.name = "library-path", .form = VALUE, .action = LIBRARY_PATH},
     {.name = "defsym", .form = VALUE, .action = DEFSYM},
     {.name = "just-symbols", .form = VALUE, .action = JUST_SYMBOLS},
@@ -74,22 +100,22 @@ static const struct option {
     {.name = "Tdata", .form = VALUE, .action = SECTION_ADDRESS},
     {.name = "Tbss", .form = VALUE, .action = SECTION_ADDRESS},
     {.name = "help", .action = HELP},
-    {.name = "v", .action = PRINT_VERSION}, {.name = "version", .action = PRINT_VERSION},
+    {.name = "v", .action = BANNER}, {.name = "version", .action = BANNER},
     {.name = "V", .action = PRINT_VERSION},
     {.name = "verbose", .action = SET, .flag = &verbose},
     {.name = "stats", .action = SET, .flag = &stats},
     {.name = "t", .action = SET, .flag = &opt.trace},
     {.name = "trace", .action = SET, .flag = &opt.trace},
     {.name = "M", .action = IGNORE}, {.name = "print-map", .action = IGNORE},
-    {.name = "r", .action = SET, .flag = &opt.relocatable},
-    {.name = "i", .action = SET, .flag = &opt.relocatable},
-    {.name = "Ur", .action = SET, .flag = &opt.relocatable},
-    {.name = "relocateable", .action = SET, .flag = &opt.relocatable},
+    {.name = "r", .action = RELOCATABLE},
+    {.name = "i", .action = RELOCATABLE},
+    {.name = "Ur", .action = RELOCATABLE},
+    {.name = "relocateable", .action = RELOCATABLE},
     {.name = "d", .action = SET, .flag = &opt.force_common},
     {.name = "dc", .action = SET, .flag = &opt.force_common},
     {.name = "dp", .action = SET, .flag = &opt.force_common},
-    {.name = "s", .action = SET, .flag = &opt.strip_all},
-    {.name = "strip-all", .action = SET, .flag = &opt.strip_all},
+    {.name = "s", .action = STRIP_ALL},
+    {.name = "strip-all", .action = STRIP_ALL},
     {.name = "S", .action = SET, .flag = &opt.strip_debug},
     {.name = "strip-debug", .action = SET, .flag = &opt.strip_debug},
     {.name = "x", .action = SET, .flag = &opt.discard_locals},
@@ -98,14 +124,26 @@ static const struct option {
     {.name = "warn-common", .action = SET, .flag = &opt.warn_common},
     {.name = "strip-unused", .action = SET, .flag = &opt.strip_unused},
     {.name = "report-unused", .action = SET, .flag = &opt.report_unused},
+    {.name = "comment", .action = SET, .flag = &opt.keep_comment},
+    {.name = "S-lib", .action = SET, .flag = &opt.strip_debug_lib},
+    {.name = "s-lib", .action = SET, .flag = &opt.strip_all_lib},
+    {.name = "sn-full-map", .action = SET, .flag = &opt.full_map},
+    {.name = "sn-force-section", .form = VALUE, .action = FORCE_SECTION},
+    {.name = "sn-no-dtors", .action = SET, .flag = &opt.no_dtors},
+    {.name = "collect2", .action = SET, .flag = &opt.collect},
+    {.name = "warn-stabs", .action = SET, .flag = &opt.warn_stabs},
     {.name = "no-keep-memory", .action = SET, .flag = &opt.no_keep_memory},
-    {.name = "N", .action = IGNORE}, {.name = "omagic", .action = IGNORE},
-    {.name = "n", .action = IGNORE}, {.name = "nmagic", .action = IGNORE},
-    {.name = "export-dynamic", .action = IGNORE}, {.name = "E", .action = IGNORE},
-    {.name = "oformat", .form = VALUE, .action = NOT_IMPLEMENTED},
+    {.name = "N", .action = NOT_SUPPORTED, .code = 7, .text = "-N option not supported"},
+    {.name = "omagic", .action = NOT_SUPPORTED, .code = 8, .text = "-omagic not supported"},
+    {.name = "n", .action = NOT_SUPPORTED, .code = 9, .text = "-n not supported"},
+    {.name = "nmagic", .action = NOT_SUPPORTED, .code = 10, .text = "-nmagic not supported"},
+    {.name = "export-dynamic", .action = NOT_SUPPORTED, .code = 11,
+     .text = "-export_dynamic_symbols not supported"},
+    {.name = "E", .action = NOT_SUPPORTED, .code = 12, .text = "-E not supported"},
+    {.name = "oformat", .form = VALUE, .action = FORMAT},
     {.name = "EL", .action = IGNORE}, {.name = "g", .action = IGNORE},
     {.name = "O", .action = IGNORE}, {.name = "qmagic", .action = IGNORE},
-    {.name = "Qy", .action = IGNORE}, {.name = "collect2", .action = SET, .flag = &opt.collect},
+    {.name = "Qy", .action = IGNORE},
     {.name = "X", .action = SET, .flag = &opt.discard_labels},
     {.name = "discard-locals", .action = SET, .flag = &opt.discard_labels},
     {.name = "no-warn-mismatch", .action = SET, .flag = &opt.any_object},
@@ -113,8 +151,11 @@ static const struct option {
     {.name = "whole-archive", .action = SET, .flag = &opt.whole_archive},
     {.name = "no-whole-archive", .action = CLEAR, .flag = &opt.whole_archive},
     {.name = "warn-constructors", .action = IGNORE}, {.name = "warn-multiple-gp", .action = IGNORE},
-    {.name = "warn-once", .action = SET, .flag = &opt.warn_once}, {.name = "warn-section-align", .action = IGNORE},
+    {.name = "warn-once", .action = SET, .flag = &opt.warn_once},
+    {.name = "warn-section-align", .action = IGNORE},
     {.name = "cref", .action = IGNORE},
+    {.name = "sn-overlays", .action = SET, .flag = &opt.overlays},
+    {.name = "debug-heap", .action = IGNORE}, {.name = "debug-memory", .action = IGNORE},
     {.name = "trace-symbol", .form = VALUE, .action = IGNORE},
     {.name = "assert", .form = VALUE, .action = IGNORE},
     {.name = "debug", .form = VALUE, .action = IGNORE},
@@ -246,6 +287,7 @@ static void apply(const struct option *o, const char *arg, const char *operand)
         break;
     case ENTRY:
         opt.entry = operand;
+        sym_require(operand);
         break;
     case UNDEFINED:
         sym_require(operand);
@@ -277,8 +319,35 @@ static void apply(const struct option *o, const char *arg, const char *operand)
     case SECTION_ADDRESS:
         script_section_address(o->name + 1, operand);
         break;
+    case RELOCATABLE:
+        if (opt.strip_all)
+            fatal(63, "Can not use option -%s with options -s or -strip-all\n", o->name);
+        opt.relocatable = 1;
+        break;
+    case STRIP_ALL:
+        if (opt.relocatable)
+            fatal(62, "Can not use option -%s with options -r, -relocatable or -Ur\n", o->name);
+        opt.strip_all = 1;
+        break;
+    case BANNER:
+        msg_banner(stdout);
+        break;
+    case NOT_SUPPORTED:
+        warning(o->code, "%s", o->text);
+        break;
+    case FORMAT:
+        error(0, "Unrecognised output format -oformat %s", operand);
+        break;
+    case FORCE_SECTION:
+        if (!*operand)
+            error(0, "No param for -force-section");
+        else
+            layout_force(operand);
+        break;
     }
 }
+
+static void read_response(const char *path);
 
 static void read_options(int argc, char **argv)
 {
@@ -287,6 +356,10 @@ static void read_options(int argc, char **argv)
         const char *arg = argv[i], *operand;
         const struct option *o;
         if (*arg != '-') {
+            if (*arg == '@') {
+                read_response(arg + 1);
+                continue;
+            }
             input_file(arg, 1, in_group);
             continue;
         }
@@ -300,6 +373,53 @@ static void read_options(int argc, char **argv)
         }
         apply(o, arg, operand);
     }
+    /* The arguments of a response file have to do for a link as well. */
+    if (!script_seen)
+        script_read_default();
+    if (!input_any()) {
+        error(38, "No input files");
+        exit(1);
+    }
+}
+
+/* Read the options of the file PATH, which are separated by blanks and may
+   be in double quotes. */
+static void read_response(const char *path)
+{
+    size_t size;
+    char *p = (char *)read_file(path, &size), **args = NULL;
+    struct place place;
+    size_t n = 0;
+    if (!p) {
+        msg_place = (struct place){path, 1};
+        error(36, "Failed to open command line file %s", path);
+        return;
+    }
+    if (opt.trace)
+        printf("%s\n", path);
+    for (;;) {
+        char *to;
+        int quoted = 0;
+        while (is_blank(*p))
+            p++;
+        if (!*p)
+            break;
+        args = grow(args, n, sizeof *args);
+        args[n++] = to = p;
+        while (*p && (quoted || !is_blank(*p))) {
+            if (*p == '"')
+                quoted = !quoted;
+            else
+                *to++ = *p;
+            p++;
+        }
+        if (*p)
+            p++;
+        *to = 0;
+    }
+    place = msg_place;
+    read_options((int)n, args);
+    msg_place = (struct place){place.file, 1};
 }
 
 int main(int argc, char **argv)
@@ -311,12 +431,6 @@ int main(int argc, char **argv)
     read_options(argc - 1, argv + 1);
     if (!opt.output)
         opt.output = DEFAULT_OUTPUT;
-    if (!script_seen)
-        script_read_default();
-    if (!input_any()) {
-        error(38, "No input files");
-        return 1;
-    }
     input_read_all();
     input_search_archives();
     if (opt.collect)
@@ -327,6 +441,8 @@ int main(int argc, char **argv)
     layout_run();
     if (opt.map)
         map_write();
+    if (opt.trace && input_symbols)
+        printf("%s\n", opt.output);
     output_write();
     if (msg_errors)
         return 1;

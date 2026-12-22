@@ -36,7 +36,9 @@ static void line(FILE *f, uint32_t addr, uint32_t size, uint32_t align, int leve
 
 static void symbol(FILE *f, uint32_t addr, const struct symbol *y)
 {
-    line(f, addr + y->mapped, y->size, y->align, 3, y->name);
+    int own = y->sec && !y->sec->obj;
+    int by_other = opt.full_map && !own && y->kind != SYM_ABSOLUTE;
+    line(f, addr + y->mapped, y->size, by_other ? (unsigned)y->other : y->align, 3, y->name);
 }
 
 static void slot(FILE *f, const struct slot *t, const char *name)
@@ -58,6 +60,36 @@ static void list_symbol(struct symbol *y)
     s->syms[s->nsyms++] = y;
 }
 
+/* Add the symbols that OBJ defines in its sections, in its order. */
+static void list_all(const struct object *obj)
+{
+    unsigned i;
+    for (i = 0; i < obj->nsyms; i++) {
+        const unsigned char *p = obj->symtab + i * SYM_SIZE;
+        const char *name = object_string(obj, get_le32(p));
+        unsigned shndx = get_le16(p + 14);
+        struct symbol *y = obj->globals[i];
+        if (shndx >= obj->nsecs || !obj->secs[shndx] || (obj->gone && obj->gone[i]))
+            continue;
+        /* What something else has defined is listed too. */
+        if (y && y->obj == obj && y->entry == i && y->sec == obj->secs[shndx] && !y->script) {
+            list_symbol(y);
+            continue;
+        }
+        if ((p[12] & 15) == STT_SECTION || !strcmp(name, "gcc2_compiled.") ||
+            !strcmp(name, "__gnu_compiled_c"))
+            continue;
+        y = xcalloc(1, sizeof *y);
+        y->name = name;
+        y->kind = SYM_SECTION;
+        y->sec = obj->secs[shndx];
+        y->value = get_le32(p + 4);
+        y->size = get_le32(p + 8);
+        y->other = p[13];
+        list_symbol(y);
+    }
+}
+
 /* Give each section the list of the symbols in it. */
 static void collect_symbols(void)
 {
@@ -66,6 +98,15 @@ static void collect_symbols(void)
     if (done)
         return;
     done = 1;
+    if (opt.full_map) {
+        size_t i;
+        for (i = 0; i < nobjects; i++)
+            list_all(objects[i]);
+        for (y = symbols; y; y = y->next)
+            if (y->sec && !y->sec->obj)
+                list_symbol(y);
+        return;
+    }
     for (y = symbols; y; y = y->next)
         if (y->sec)
             list_symbol(y);

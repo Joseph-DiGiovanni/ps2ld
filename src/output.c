@@ -39,6 +39,9 @@ struct segment {
     uint32_t type, offset, addr, lma, filesz, memsz, flags, align;
 };
 static struct segment *segments;
+/* Where the contents may be: from behind the program headers to the end, which is said
+   to be behind 2 GB if the size of one is less than 0. */
+static uint32_t contents_start, contents_end;
 static size_t nsegments;
 
 static void section_header(const char *name, uint32_t type, uint32_t flags, uint32_t addr,
@@ -250,45 +253,73 @@ static uint32_t make_segments(void)
 /* The end of the file so far. */
 static uint32_t file_end;
 
-/* The most that the sections may take of the file. */
-#define MAX_FILE 0x6c000000
-#define TOO_LARGE "The output file is too large"
-
-/* What there is of it on the disk: the contents are kept in memory until all is done, or
-   else until there is something to write elsewhere. */
-static struct buf written;
-static size_t written_end;
-
-/* Note that something is written up to END. */
-static void write_to(size_t end)
+/* Whether the contents are put together in memory before they are written. */
+static int has_image(void)
 {
-    if (!opt.no_keep_memory)
-        return;
-    written.p = file.p;
-    written.len = written_end;
-    written_end = end > written_end ? end : written_end;
+    return contents_end > contents_start && contents_end <= MAX_OFFSET && !opt.no_keep_memory;
 }
 
-/* Where writing goes on if it cannot go elsewhere. */
+/* Whether LEN bytes at OFFSET are within the contents.  Behind the largest offset
+   there is no telling, nor if they end before they start or are not kept in memory. */
+static int fits(uint32_t offset, uint32_t len)
+{
+    if (!has_image())
+        return 1;
+    return offset >= contents_start && offset <= contents_end && len <= contents_end - offset;
+}
+
+/* What has been written of it.  The contents are kept in memory until all is done. */
+static struct buf written;
+
+/* Note that the file is written up to END. */
+static void write_to(size_t end)
+{
+    written.p = file.p;
+    if (end > written.len && end <= file.len)
+        written.len = end;
+}
+
+/* The LEN bytes at OFFSET of the file, or others if it cannot be written. */
+static unsigned char *place(uint32_t offset, uint32_t len)
+{
+    static struct buf none;
+    /* What is behind the contents that did not have to be within them is in the file
+       as well. */
+    if (!has_image() && offset <= MAX_OFFSET && offset + len > file.len)
+        buf_put(&file, NULL, offset + len - file.len);
+    if (offset <= file.len && len <= file.len - offset) {
+        write_to(opt.no_keep_memory ? offset + len : 0);
+        return file.p + offset;
+    }
+    if (len > none.len)
+        buf_put(&none, NULL, len - none.len);
+    return none.p;
+}
+
+/* Where writing goes on. */
 static uint32_t position;
 
-/* Whether LEN bytes at OFFSET are within the sections, which begin behind the program
-   headers and whose end the last one in memory and those that are not loaded make.
-   With -no-keep-memory the sections are not put together before they are written, so that
-   anything is: what comes after the sections is then written over what is behind their
-   end, and what would be before the file goes behind what was written last. */
-static int fits(uint32_t *offset, uint32_t len)
+/* Go to OFFSET, or complain and stay if it cannot be reached. */
+static void seek_to(uint32_t offset)
 {
-    if (opt.no_keep_memory && *offset > MAX_OFFSET)
-        *offset = position;
-    if (*offset > MAX_FILE || len > MAX_FILE - *offset)
-        return 0;
-    position = *offset + len;
-    if (opt.no_keep_memory && position > file.len)
-        buf_put(&file, NULL, position - file.len);
-    write_to(position);
-    return position <= file.len &&
-           (opt.no_keep_memory || *offset >= EHDR_SIZE + nsegments * PHDR_SIZE);
+    if (offset > MAX_OFFSET)
+        error(2, "Failed to SetFilePointer(\"%s\")", opt.output);
+    else
+        position = offset;
+}
+
+/* The LEN bytes at P have been put at OFFSET.  If that cannot be reached they are behind
+   what was written last instead. */
+static void wrote(const unsigned char *p, uint32_t offset, uint32_t len)
+{
+    if (offset > MAX_OFFSET) {
+        if (len > MAX_OFFSET - position)
+            return;
+        if (position + len > file.len)
+            buf_put(&file, NULL, position + len - file.len);
+        memcpy(file.p + position, p, len);
+    }
+    position += len;
 }
 
 /* Fill O from the address FROM to TO with the 16 bits of FILL.  Only the first of
@@ -298,12 +329,31 @@ static int fits(uint32_t *offset, uint32_t len)
 static void fill_gap(const struct outsec *o, uint32_t from, uint32_t to, uint32_t fill)
 {
     uint32_t offset = o->offset + (from - o->addr), i;
-    if (to == from)
+    if (to == from || (!o->has_data && (int32_t)(to - from) < 0))
         return;
-    if (!fits(&offset, opt.no_keep_memory ? to - from : 2))
-        internal_error("The contents of a section are outside the output file");
-    for (i = 0; i < to - from && offset + i < file.len; i++)
+    if (!fits(offset, 2)) {
+        if (!o->has_data)
+            return;
+        if (contents_end != contents_start)
+            internal_error("The contents of a section are outside the output file");
+    }
+    seek_to(offset);
+    /* What has no contents is not among those kept in memory, which are written last. */
+    if (!o->has_data && !opt.no_keep_memory && contents_end <= MAX_OFFSET)
+        return;
+    if ((opt.no_keep_memory || contents_end > MAX_OFFSET) && offset <= MAX_OFFSET &&
+        to - from <= MAX_OFFSET)
+        place(offset, to - from);
+    if (offset > MAX_OFFSET) {
+        if (to - from > MAX_OFFSET - position)
+            return;
+        offset = position;
+        if (offset + (to - from) > file.len)
+            buf_put(&file, NULL, offset + (to - from) - file.len);
+    }
+    for (i = 0; i < to - from && offset + i < file.len && fits(offset + i, 1); i++)
         file.p[offset + i] = (unsigned char)(fill >> 8 * (i & 1));
+    position = offset + i;
 }
 
 /* Read what S holds and its relocations.  Those of a section that functions have been
@@ -324,7 +374,7 @@ static unsigned char *relocated(struct insec *s, uint32_t *left)
     unsigned char *p = xcalloc(s->is_cut ? unused_room(s) : size, 1);
     memcpy(p, s->data, full - s->grown);
     s->size = full;
-    relocate(s, p);
+    relocate(s, p, 0, 0);
     s->size = size;
     *left = s->is_cut ? unused_cut(s, p) : size;
     return p;
@@ -333,43 +383,62 @@ static unsigned char *relocated(struct insec *s, uint32_t *left)
 /* Write what S holds to its place in the file. */
 static void write_section(struct insec *s)
 {
-    struct place at;
     const struct outsec *o = s->slot->out;
     uint32_t offset = o->offset + (s->addr - o->addr), size = s->size - s->grown, left;
+    unsigned char *p;
     /* The sections of overlays only have symbols. */
-    if (s->type == SHT_DVP_OVERLAY)
+    if (s->type == SHT_DVP_OVERLAY || (s->type == SHT_NOBITS && !o->has_data))
         return;
     read_section(s);
-    if (!fits(&offset, s->type == SHT_PROGBITS ? size : s->size)) {
-        /* For its messages. */
-        if (s->nrel && size <= MAX_OFFSET)
-            free(relocated(s, &left));
-        at = object_place(s->obj, s, 0);
-        if (!s->obj)
+    if ((int32_t)size < 0) {
+        /* Nothing is written of it, but its relocations count. */
+        if (s->obj && s->type != SHT_NOBITS)
+            relocate(s, (unsigned char *)s->data, 0, 0);
+        seek_to(offset);
+        return;
+    }
+    if (!fits(offset, s->type == SHT_MIPS_REGINFO ? s->size : size)) {
+        struct place at = object_place(s->obj, NULL, 0);
+        if (!s->obj || s->type == SHT_NOBITS)
             internal_error("The contents of a section are outside the output file");
         error_at(at, 34, "Error while outputting section \"%s\"",
                  s->slot->section ? s->slot->section : "<default>");
         error_at(at, 0, "...outputting contribution from \"%s\"", s->obj->name);
         internal_error("The contents of a section are outside the output file");
     }
+    p = place(offset, s->size);
     if (s->type == SHT_NOBITS) {
-        memset(file.p + offset, 0, s->size);
+        seek_to(offset);
+        memset(p, 0, size);
+        wrote(p, offset, size);
         return;
     }
     if (s->type == SHT_MIPS_REGINFO) {
-        memset(file.p + offset, 0, s->size);
-        memcpy(file.p + offset, layout_reginfo, s->size < REGINFO_SIZE ? s->size : REGINFO_SIZE);
+        seek_to(offset);
+        memset(p, 0, s->size);
+        memcpy(p, layout_reginfo, s->size < REGINFO_SIZE ? s->size : REGINFO_SIZE);
+        wrote(p, offset, s->size);
         return;
     }
     if (s->is_cut) {
-        unsigned char *p = relocated(s, &left);
-        memcpy(file.p + offset, p, left < file.len - offset ? left : file.len - offset);
-        free(p);
+        unsigned char *cut = relocated(s, &left);
+        memcpy(p, cut, size);
+        free(cut);
+        seek_to(offset);
+        wrote(p, offset, size);
         return;
     }
-    memcpy(file.p + offset, s->data, size);
-    if (s->obj)
-        relocate(s, file.p + offset);
+    if (size)
+        memcpy(p, s->data, size);
+    if (s->obj) {
+        /* Sections are put together in memory only if that is kept. */
+        if (!opt.no_keep_memory && offset <= file.len && p == file.p + offset)
+            relocate(s, p, offset, (uint32_t)file.len - offset - size);
+        else
+            relocate(s, p, 0, 0);
+    }
+    seek_to(offset);
+    wrote(p, offset, size);
 }
 
 /* Fill the gaps between the sections of T. */
@@ -387,14 +456,19 @@ static void write_slot(const struct slot *t, uint32_t fill)
 static void write_data(const struct outsec *o, const struct stmt *s)
 {
     uint32_t offset = o->offset + (s->addr - o->addr), v = s->value;
+    unsigned char data[8];
     unsigned i;
-    if (!fits(&offset, s->width))
+    if (!fits(offset, s->width))
         internal_error("The contents of a section are outside the output file");
     for (i = 0; i < s->width; i++) {
-        file.p[offset + i] = (unsigned char)v;
+        *place(offset + i, 1) = data[i] = (unsigned char)v;
         v >>= 8;
         if (i == 3 && s->value >> 31)
             v = 0xffffffff;
+    }
+    for (i = 0; i < s->width; i += 4) {
+        seek_to(offset + i);
+        wrote(data + i, offset + i, s->width < 4 ? s->width : 4);
     }
 }
 
@@ -477,7 +551,7 @@ static void merge_stabs(struct insec **stab)
     p = xmalloc((size_t)s->size + 1);
     if (s->size)
         memcpy(p, s->data, s->size);
-    relocate(s, p);
+    relocate(s, p, 0, 0);
     stabs_merge(s, p);
     free(p);
 }
@@ -496,15 +570,6 @@ static void write_sections(void)
             list_outsec(item->out);
     for (i = 0; i < nobjects; i++) {
         struct object *obj = objects[i], before = *obj;
-        /* The linker's own has only got room there, and no relocations. */
-        if (obj->is_own) {
-            for (k = 0; k < obj->nplaced; k++)
-                obj->placed[k]->nrel = 0;
-            continue;
-        }
-        /* It is read again for this. */
-        if (opt.trace)
-            printf("%s\n", obj->path);
         object_rewind(obj);
         write_placed(obj);
         for (k = 0; stabs_kept() && k < obj->nstabs; k++)
@@ -520,14 +585,13 @@ static void write_sections(void)
 }
 
 /* The contents of the output sections.  What the script puts between those of
-   the objects comes last; with -no-keep-memory that is also written where there
-   are no contents. */
+   the objects comes last. */
 static void write_contents(void)
 {
     const struct item *i;
     write_sections();
     for (i = items; i; i = i->next)
-        if (i->out && (i->out->has_data || opt.no_keep_memory))
+        if (i->out)
             write_outsec(i->out);
 }
 
@@ -560,6 +624,8 @@ void output_retain(const char *path)
     unsigned char *data = read_file(path, &size);
     if (!data)
         fatal(0, "Could not open retained symbols file %s", path);
+    if (opt.trace)
+        printf("%s\n", path);
     strings_put(&retained, "");
     for (p = file_text(data); *p; p = next) {
         char *end = p;
@@ -598,7 +664,8 @@ static void add_locals(struct object *obj)
         } else if (shndx != SHN_ABS) {
             continue;
         }
-        if (opt.discard_locals || (opt.discard_labels && *name == '$') || !is_retained(name))
+        if (opt.discard_locals || (opt.discard_labels && !strncmp(name, ".L", 2)) ||
+            !is_retained(name))
             continue;
         obj->locals[i] = nsymbols;
         add_symbol(name, value, get_le32(p + 8), STB_LOCAL, (int)type, p[13], shndx);
@@ -818,40 +885,18 @@ static uint32_t append_outsec(struct outsec *o, uint32_t end)
     return o->offset + o->size;
 }
 
-/* Print the names of the files that are read again for their local symbols, which
-   is twice with -no-keep-memory: for these and for their strings. */
-static void trace_symbols(void)
-{
-    size_t i;
-    if (opt.strip_all || opt.discard_locals)
-        return;
-    for (i = 0; i < nobjects; i++) {
-        const char *path = objects[i]->path;
-        unsigned n = object_count_symtabs(objects[i]);
-        if (n && objects[i]->lost && !opt.no_keep_memory)
-            printf("%s\n", path);
-        for (; n && opt.no_keep_memory && !objects[i]->is_own; n--)
-            printf("%s\n%s\n", path, path);
-    }
-}
-
 /* The output file while it is open, and whether it has been written. */
 static FILE *output;
 static int finished;
-/* Where the contents of the output begin. */
-static uint32_t headers_end;
 
 void output_discard(void)
 {
     if (finished)
         return;
     if (output) {
-        /* The program headers have been written before anything else, and with
-           -no-keep-memory the sections as well. */
-        if (opt.keep_output && opt.no_keep_memory)
-            fwrite(file.p, 1, written_end, output);
-        else if (opt.keep_output && nsegments)
-            fwrite(file.p, 1, headers_end, output);
+        /* The program headers have been written before anything else. */
+        if (opt.keep_output && nsegments)
+            fwrite(file.p, 1, contents_start, output);
         fclose(output);
     }
     if (!opt.keep_output)
@@ -862,7 +907,6 @@ void output_write(void)
 {
     uint32_t end, symtab_offset, strtab_offset, names_offset, shoff;
     unsigned nlocals = 0, n;
-    struct buf mdebug = {0};
     struct value entry = {0, NULL};
     size_t i;
     with_mdebug = !opt.strip_all && !opt.strip_debug && mdebug_any();
@@ -877,14 +921,12 @@ void output_write(void)
             if (!is_loaded(outs[i]) && !outs[i]->phdr)
                 end = append_outsec(outs[i], end);
     }
+    if (!input_symbols)
+        fatal(40, "No input objects containing code.");
     if (!opt.strip_all && !opt.discard_locals)
         for (i = 0; i < nobjects; i++)
             object_reread_symbols(objects[i]);
-    n = nindexes + with_mdebug + 1;
-    if (end > MAX_FILE && !opt.no_keep_memory)
-        fatal(0, TOO_LARGE);
-    if (opt.trace)
-        trace_symbols();
+    n = nindexes + 1;
     if (opt.entry && !strcmp(opt.entry, "."))
         entry.v = layout_end;
     else if (opt.entry && !sym_strong(opt.entry, &entry) && !opt.relocatable)
@@ -892,25 +934,30 @@ void output_write(void)
     output = create_file(opt.output, "wb");
     if (!output)
         fatal(55, "Could not open output file %s", opt.output);
-    /* The headers are there even if the contents end before them. */
-    headers_end = position = EHDR_SIZE + (uint32_t)nsegments * PHDR_SIZE;
-    buf_put(&file, NULL, max_of(end > MAX_FILE ? 0 : end, position));
+    contents_start = EHDR_SIZE + (uint32_t)nsegments * PHDR_SIZE;
+    contents_end = end;
+    /* What follows sections of a negative size is written over the headers. */
+    buf_put(&file, NULL, max_of(end <= MAX_OFFSET ? end : 0, contents_start));
     file_end = end;
+    position = contents_start;
     write_program_headers();
-    write_to(nsegments ? position : 0);
+    write_to(contents_start);
     object_overwrite(opt.output, &written);
     find_stab_relocs();
     write_contents();
-    if (end > MAX_OFFSET)
+    if (end > MAX_OFFSET) {
+        /* What follows comes behind what was written last then. */
+        seek_to(end);
         file_end = position;
-    else if (end > MAX_FILE)
-        fatal(0, TOO_LARGE);
+    }
     for (i = 0; i < nouts; i++)
         if (outs[i]->has_rels) {
             outs[i]->nrel = count_relocs(outs[i]);
             outs[i]->rel_offset = append(NULL, outs[i]->nrel * REL_SIZE, 4);
         }
     count_stab_relocs();
+    if (with_mdebug)
+        n += (unsigned)mdebug_count();
     if (stabs_any()) {
         n += 2 + has_stab_rels;
         append_stabs();
@@ -928,11 +975,14 @@ void output_write(void)
                            outs[i]->nrel * REL_SIZE, opt.strip_all ? 0 : n + 1, outs[i]->index, 4,
                            REL_SIZE);
     }
-    if (with_mdebug) {
+    for (i = 0; with_mdebug && i < mdebug_count(); i++) {
+        struct buf mdebug = {0};
         uint32_t offset = align_up(file_end, 4);
-        mdebug_finish(&mdebug, offset);
+        mdebug_finish(i, &mdebug, offset);
         append(mdebug.p, mdebug.len, 4);
-        section_header(".mdebug", SHT_MIPS_DEBUG, 0, 0, offset, (uint32_t)mdebug.len, 0, 0, 4, 1);
+        section_header(mdebug_name(i), SHT_MIPS_DEBUG, 0, 0, offset, (uint32_t)mdebug.len, 0, 0,
+                       4, 1);
+        free(mdebug.p);
     }
     if (stabs_any())
         stabs_headers(n + 1);
@@ -963,7 +1013,7 @@ void output_write(void)
     }
     shoff = append(headers.p, headers.len, 4);
     write_elf_header(entry.v, shoff, n);
-    if (msg_errors)
+    if (msg_errors && !opt.keep_output)
         return;
     fwrite(file.p, 1, file.len, output);
     finished = !fclose(output);

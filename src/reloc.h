@@ -8,7 +8,9 @@
 
 #include "link.h"
 
-/* Apply the relocations of S to its bytes at P. */
-void relocate(struct insec *s, unsigned char *p);
+/* Apply the relocations of S to its bytes at P, around which there are BEFORE and BEHIND
+   bytes of the file. */
+void relocate(struct insec *s, unsigned char *p, uint32_t before,
+              uint32_t behind);
 
 #endif

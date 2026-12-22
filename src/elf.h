@@ -8,6 +8,7 @@
 
 #define ET_REL 1
 #define ET_EXEC 2
+#define EM_NONE 0
 #define EM_MIPS 8
 
 #define EHDR_SIZE 52

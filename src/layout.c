@@ -13,6 +13,8 @@
 #include "sym.h"
 #include "util.h"
 
+unsigned layout_part;
+
 struct outsec *layout_new_outsec(const char *name)
 {
     struct outsec *o = xcalloc(1, sizeof *o);
@@ -21,6 +23,7 @@ struct outsec *layout_new_outsec(const char *name)
     o->rest.out = o;
     o->align = 1;
     o->type = SHT_NOBITS;
+    o->part = layout_part;
     return o;
 }
 
@@ -209,6 +212,7 @@ static struct item **place_by_class(const struct insec *s)
  */
 static struct outsec *add_orphan(const struct insec *s)
 {
+    const int is_forced = !s->obj && s->type == SHT_PROGBITS;
     struct outsec *o = layout_new_outsec(s->name);
     struct item *new = xcalloc(1, sizeof *new), **i, **at = NULL;
     static unsigned n;
@@ -224,7 +228,7 @@ static struct outsec *add_orphan(const struct insec *s)
         const struct outsec *p = (*i)->out;
         if (!p)
             continue;
-        if (s->obj && !p->orphan && p->filled && !p->mixed && p->type == s->type &&
+        if ((s->obj || is_forced) && !p->orphan && p->filled && !p->mixed && p->type == s->type &&
             p->flags == s->flags)
         {
             if (!at)
@@ -385,6 +389,19 @@ static void provide(struct stmt *s)
     }
 }
 
+/* Sections that are in the output even if nothing is in them. */
+static struct insec **forced;
+static size_t nforced;
+
+void layout_force(const char *name)
+{
+    struct insec *s = xcalloc(1, sizeof *s);
+    s->name = name;
+    s->type = SHT_PROGBITS;
+    forced = grow(forced, nforced, sizeof *forced);
+    forced[nforced++] = s;
+}
+
 void layout_place_own(void)
 {
     const struct item *i;
@@ -397,6 +414,9 @@ void layout_place_own(void)
     }
     if (!opt.relocatable || opt.force_common)
         place_commons();
+    while (nforced-- > 0)
+        if (!layout_find(forced[nforced]->name))
+            add_orphan(forced[nforced]);
 }
 
 /* The location counter, the output section it is in, whether anything has moved in this

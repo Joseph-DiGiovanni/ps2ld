@@ -6,8 +6,8 @@
 #ifndef COLLECT_H
 #define COLLECT_H
 
-/* Add an object with the symbols __CTOR_LIST__ and __DTOR_LIST__ of the tables of the
-   functions that construct and destroy the static data of the files, if there are any. */
+/* Add an object with the tables __CTOR_LIST__ and __DTOR_LIST__ of the functions that
+   construct and destroy the static data of the files, if there are any. */
 void collect_tables(void);
 
 #endif

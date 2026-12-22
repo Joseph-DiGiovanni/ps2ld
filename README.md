@@ -23,7 +23,7 @@ installs `PREFIX/bin/ps2ld`.
 
     ps2ld [options] input.o... [-o output.elf] [-T script] [-Map output.map]
 
-The main options are:
+`ps2ld -help` lists most options.  The main ones are:
 
 - Output: `-o`, `-Map`, `-r`, `-Ur`, `-s`, `-S`, `-x`,
   `-retain-symbols-file`.
@@ -49,8 +49,6 @@ map, list of unused functions, messages and exit status must equal those of
 ## Known differences
 
 - `-debug` is accepted, but no log is written.
-- With `-collect2` and several destructors the original may lose the names of the
-  symbols that it adds.
 - A layout that never settles is an error, where the original does not end, and so is
   one that takes more than 4194304 passes.
 - Internal errors are described in words of this program, and the figures of
@@ -61,7 +59,7 @@ map, list of unused functions, messages and exit status must equal those of
   unrelated bytes.
 - What damaged debugging information refers to outside its section counts as zeros.
 - Functions that take more than there is of their section may be an error.
-- Sections that a damaged header places outside the file may have other bytes of it.
+- Functions that take more than there is of their section may be an error.
 - Damaged input on which the original crashes or uses memory that it has not written
   may be linked, be an error or give other contents.
 

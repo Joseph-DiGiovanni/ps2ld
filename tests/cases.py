@@ -47,6 +47,8 @@ DEBUG = debug_obj([CALLS, DATA], [(n, '.text', a, s, 1 - l, 2) for n, a, s, l in
 
 STRIPPED = debug_obj([Sec('.text', 't', bytes(8))], [('idle', '.text', 0, 8, 1, 2), COM],
                      [('idle', 0, 8, 0)], (), 'idle.c')
+COMMENT = debug_obj([CALLS, Sec('.comment', 'n', b'text', 1)], [('used', '.text', 20, 8, 1, 2)],
+                    PROCS, (), 'comment.c')
 
 CROSSED = debug_obj([Sec('.text', 't', bytes(48), relocs=[(16, 4, 'target')]),
                      Sec('.data', 'd', bytes(4), relocs=[(0, 2, 'place')])],
@@ -130,6 +132,23 @@ def truncated(data, section, size):
 
 # An object that ends within its section.
 SHORT = truncated(obj([Sec('.data', 'd', bytes(range(20)))], [('q', '.data', 0, 4, 1, 1)]), 1, 12)
+
+
+def no_machine(data):
+    """DATA as an object that is for no machine."""
+    return data[:18] + b'\0\0' + data[20:]
+
+
+# A jump that leaves the part of the address space it is in.
+FAR_JUMP = obj([Sec('.text', 't', b'\xff\xff\xff\x0f' + bytes(4), relocs=[(0, 4, '.sec:.data')]),
+                DATA], [('q', '.data', 0, 4, 1, 1)])
+OTHER_STABS = obj([Sec('.text', 't', bytes(16)), Sec('.stab', 'n', bytes(12))],
+                  [('first', '.text', 0, 8, 1, 2), ('second', '.text', 8, 8, 1, 2)])
+# A debugging symbol of a type without a name.
+OTHER_TYPES = debug_obj([Sec('.text', 't', bytes(8))], [START], [('_start', 0, 8, 0)],
+                        (), 'types.c')
+OTHER_TYPES = OTHER_TYPES.replace(struct.pack('<II', 0, 6 | 1 << 6 | 1 << 12),
+                                  struct.pack('<II', 0, 24 | 1 << 6 | 1 << 12))
 
 
 def retargeted(data, table, section):
@@ -275,6 +294,8 @@ def place(data, name):
 # The words of a section header.
 TYPE, FLAGS, OFFSET, SIZE, LINK, INFO, ENTRY = 1, 2, 4, 5, 6, 7, 9
 
+OTHER_SYMBOLS = header(one(DATA), '.symtab', TYPE, 3)
+
 
 def reindexed(data, *entries):
     """The archive DATA with another index of the ENTRIES (symbol, number of its member)."""
@@ -304,6 +325,11 @@ def second_header(data):
         struct.pack_into('<I', out, i, v and (v - at - 16) & 0xffffffff)
     return header(bytes(out), '.mdebug', OFFSET, 0xfffffff0)
 
+
+# The first entry of its table of symbols defines something.
+FIRST_SYMBOL = bytearray(one(DATA))
+struct.pack_into('<IIIBBH', FIRST_SYMBOL, place(FIRST_SYMBOL, '.symtab'), 0, 4, 0, 0, 0, 1)
+FIRST_SYMBOL = bytes(FIRST_SYMBOL)
 
 # The strings of its stabs are the stabs themselves.
 OWN_STRINGS = obj([TEXT, Sec('.stab', 'n', struct.pack('<IBBHIIBBHI', 1, 0, 0, 1, 7, 22, 0x44, 0, 5, 0),
@@ -468,9 +494,16 @@ CASES = [
     ('discard-labels', [one(syms=[(n, '.text', 4, 0, 0, 0) for n in ('$l', '.Ll', 'l')])], script(''),
      ['-X']),
     ('constructors', [INITIAL], script('.data : { *(.data) }'), ['-collect2']),
+    ('force-section', [ALL], script('.data : { *(.data) }'),
+     ['-sn-force-section', '.extra', '-sn-force-section', '.more']),
+    ('no-destructors', [INITIAL], script('.data : { *(.data) }'), ['-collect2', '-sn-no-dtors']),
     ('many-passes', [one()], script('. = later; later = (. & 0x4000) ? . : . + 1;'), []),
     ('short-file', [one(DATA), SHORT], script('.data : { *(.data) }'),
      ['-noinhibit-exec', '-no-keep-memory']),
+    ('unknown-type-kept', *patch([(0, 10, 'q')], [0])[:2], ['-r', '-noinhibit-exec']),
+    ('far-jump-relocatable', [one(DATA), FAR_JUMP], None, ['-r']),
+    ('debug-other-types', [OTHER_TYPES], script(''), []),
+    ('no-machine-stabs', [one(), no_machine(OTHER_STABS)], script(''), []),
     ('sorted-constructors', [one(DATA)], script('.data : { *(.data) SORT(CONSTRUCTORS) }'), []),
     ('sorted-constructors-kept', [one(DATA)],
      script('.data : { *(.data) KEEP(SORT(CONSTRUCTORS)) }'), []),
@@ -483,6 +516,9 @@ CASES = [
     ('strip-equal-names', [EQUAL_NAMES], script(''), ['-strip-unused', '-e', '_start']),
     ('report-equal-names', [EQUAL_NAMES], script(''), ['-report-unused', '-e', '_start']),
     ('report-tables', [TABLE_ORDER], script('.a : { *(.a) } .b : { *(.b) }'), ['-report-unused']),
+    ('small-orphans', [one(Sec('.sbss', 'S', b'', size=4, flags=0x10000007),
+                           Sec('.rodata', 'r', b'\x33' * 4), syms=[SMALL])],
+     script(''), ['-sn-overlays']),
     ('stabs', STABS, script(''), []),
     ('stabs-relocatable', STABS, None, ['-r']),
     ('stabs-stripped', STABS, None, ['-r', '-S']),
@@ -496,9 +532,16 @@ CASES = [
     ('linkonce', [one(Sec('.gnu.linkonce.t.f', 't', bytes(8)), syms=[('f', '.gnu.linkonce.t.f', 0,
                                                                       8, 2, 2)])] * 2,
      script('.f : { *(.gnu.linkonce.t.*) }'), []),
+    ('linkonce-references', [one(Sec('.gnu.linkonce.d.f', 'd', bytes(4))),
+                             one(Sec('.gnu.linkonce.d.f', 'd', bytes(4),
+                                     relocs=[(0, 2, 'nothing')]),
+                                 syms=[('nothing', 'UND', 0, 0, 1, 0)])],
+     script('.f : { *(.gnu.linkonce.d.*) }'), []),
     ('script-names', [ALL, one(DATA)], "OUTPUT_FORMAT(elf32-little)\nOUTPUT_ARCH(mips)\n"
      "SECTIONS { .text 0x1000 : { *(.text) CONSTRUCTORS }\n"
      "  .data : { *(EXCLUDE_FILE(1.o) .data) } }\n", []),
+    ('full-map', [one(syms=[('l', '.text', 4, 0, 0, 0), COM])] * 2, None, ['-sn-full-map']),
+    ('comment', [COMMENT], script(''), ['-comment']),
     ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
      ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
     ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
@@ -527,6 +570,11 @@ CASES = [
                 ('first', 0), ('more', 0), ('second', 1))], script(''), []),
     ('debug-second-header', [second_header(DEBUG)], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
+    ('full-map-other-symbols', [OTHER_SYMBOLS], script('.data : { *(.data) }'),
+     ['-sn-full-map']),
+    ('debug-code-class', [header(DEBUG, '.text', FLAGS, 0x80)], script('.data : { *(.data) }'),
+     ['-warn-stabs']),
+    ('full-map-first-symbol', [FIRST_SYMBOL], script('.data : { *(.data) }'), ['-sn-full-map']),
     ('stabs-own-strings', [OWN_STRINGS], script(''), []),
     ('relocation-before-section', [BEFORE], script('.data : { *(.data) }'), ['-noinhibit-exec']),
     ('debug-line-counts', [debug_word(DEBUG, FILES, 28, 3), debug_word(DEBUG, FILES, 28, 5)],
@@ -542,4 +590,5 @@ CASES = [
     ('debug-two-files', [two_files(LINES, 4)], script(''), ['-noinhibit-exec']),
     ('relocatable-weak-first', [wanting('a', 2, 'one', 'two'), wanting('b', 1, 'two', 'one')], None,
      ['-r']),
+    ('trace-include', [one(), b'INCLUDE ./2.o\n', b'value = 5;\n'], None, ['-t']),
 ]

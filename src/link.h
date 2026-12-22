@@ -19,22 +19,29 @@ struct options {
     const char *entry;          /* the entry point's symbol, or NULL */
     uint32_t gpsize;            /* the largest common in small data */
     int warn_once;              /* -warn-once */
-    int keep_output;            /* -noinhibit-exec */
-    int whole_archive;          /* -whole-archive: the archives that follow */
     int relocatable;            /* -r */
     int strip_all;              /* -s */
     int strip_debug;            /* -S */
     int discard_locals;         /* -x */
+    int overlays;               /* -sn-overlays */
     int collect;                /* -collect2 */
+    int no_dtors;               /* -sn-no-dtors: -collect2 finds no destructors */
     int any_object;             /* -no-warn-mismatch: of any kind and machine */
-    int discard_labels;         /* -X: the local symbols that begin with "$" */
+    int discard_labels;         /* -X: the local symbols that begin with ".L" */
     int sort_common;
     int warn_common;
     int trace;
+    int whole_archive;          /* for the inputs that follow */
+    int keep_output;            /* -noinhibit-exec */
     int strip_unused;
     int report_unused;
-    int force_common;           /* allocate commons even with -r */
     int no_keep_memory;
+    int force_common;           /* allocate commons even with -r */
+    int keep_comment;           /* -comment */
+    int full_map;               /* -sn-full-map */
+    int strip_debug_lib;        /* -S-lib */
+    int strip_all_lib;          /* -s-lib */
+    int warn_stabs;
 };
 extern struct options opt;
 
@@ -84,8 +91,8 @@ struct object {
     const char *path;           /* the file, or the archive it is in */
     const char *member;         /* its name in the archive, or NULL */
     const char *name;           /* how messages and the map name it */
+    unsigned number;            /* how many there are up to it */
     const unsigned char *data;
-    int is_own;                 /* the linker made it */
     size_t size;
     size_t start;               /* where in the file it is */
     const struct buf *output;   /* what there is of the output if that is this file */
@@ -99,6 +106,7 @@ struct object {
     size_t secnames_size;
     const unsigned char *symtab;
     unsigned symtab_index;      /* the section it is from */
+    int loaded;                 /* it is in memory for a message with -no-keep-memory */
     unsigned *symbases;         /* if there are more, by section the number of the first
                                    symbol of each and 1, or 0, */
     unsigned *symused;          /* and how many of them define something */
@@ -107,7 +115,6 @@ struct object {
     unsigned nused;             /* the first of them that define something */
     unsigned lost;              /* the section of its symbols or their strings that is not in
                                    memory any more, or 0 */
-    int only_symbols;           /* of it, those that are absolute count */
     const char *strtab;
     uint32_t gp;                /* its global pointer */
     size_t strsize;
@@ -154,14 +161,14 @@ struct symbol {
                                    made it one of the script or a required one */
     int removed;                /* it is not to be in the output */
     int only_mapped;            /* it is removed, but not from the map */
-    uint32_t mapped;            /* what its value in the map and scripts is higher by */
+    uint32_t mapped;            /* what its value in the map is higher by */
     int listed;                 /* it is in the list of symbols */
     struct object *obj;         /* that defines it, or relocates with it first */
     unsigned wanted;            /* the number of those that relocations refer to, by when OBJ did */
+    unsigned entry;             /* the symbol of that object that defines it */
     unsigned index;             /* in the output's symbol table */
-    unsigned entry;             /* its definition among the symbols of the object */
-    uint32_t debug_index, debug_file;   /* in the debugging information */
-    int debug_done;
+    uint32_t debug_index, debug_file;   /* in the debugging information of its object */
+    unsigned debug_done;
 };
 
 /* The input sections one file pattern and section pattern of the script
@@ -220,6 +227,7 @@ struct outsec {
     const struct outsec *like;  /* the output section of the script an orphan
                                    was placed after for its type and flags */
     struct overlay *overlay;
+    unsigned part;              /* LAYOUT_PART when it was made */
     /* The result. */
     uint32_t type, flags, addr, lma, size, align;
     int filled;                 /* an input section was placed in it, */

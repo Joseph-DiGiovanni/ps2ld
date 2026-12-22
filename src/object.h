@@ -13,7 +13,7 @@
 
 /* Take the input file PATH as given on the command line or in the
    script: an object, an archive or a script.  Unless AGAIN, one that has
-   been given is not taken again.  Of those IN_GROUP only archives count. */
+   been given is not taken again.  That of STARTUP comes first unless IN_GROUP. */
 void input_file(const char *path, int again, int in_group);
 /* Read the file before the others that is given later as PATH. */
 void input_first(const char *path);
@@ -21,8 +21,10 @@ void input_first(const char *path);
 void input_archive(const char *path);
 /* Take the library NAME of -l, looked for in the directories of -L. */
 void input_library(const char *name);
-/* Take the absolute symbols of the object PATH; other files have no effect. */
+/* Take the file PATH for an object of which nothing is used, and whether there was
+   one. */
 void input_just_symbols(const char *path);
+extern int input_symbols;
 /* The contents of the file PATH, sought in the directories, or NULL.  *FOUND
    is its full path. */
 unsigned char *input_find(const char *path, char **found, size_t *size);
@@ -37,7 +39,7 @@ void input_search_archives(void);
 /* Read the files taken. */
 void input_read_all(void);
 /* Add the object NAME of the linker itself, which is the SIZE bytes at DATA. */
-void input_own(const char *name, const unsigned char *data, size_t size);
+void input_own(const char *name, unsigned char *data, size_t size);
 /* Whether any file has been taken. */
 int input_any(void);
 

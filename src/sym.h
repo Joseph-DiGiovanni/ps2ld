@@ -36,6 +36,8 @@ int sym_value(const char *name, struct value *r);
 /* Likewise if it is defined and is not weak. */
 int sym_strong(const char *name, struct value *r);
 
+/* Whether S is that of a function that is left out. */
+int sym_gone(const struct symbol *s);
 /* Whether S is in the symbols of the output.  One that is left out would be at -1,
    and so any that is there is left out too. */
 int sym_kept(const struct symbol *s);

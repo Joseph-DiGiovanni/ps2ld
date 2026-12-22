@@ -1,0 +1,5 @@
+status 0
+ps2ld 2.3.7.513 @ ps2ld
+Command line : warning: L2004:Storage class not found
+
+debug.c(1) : warning: L2000:Failed to find storage class for section .text in file 0.o

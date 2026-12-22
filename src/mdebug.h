@@ -26,8 +26,11 @@ int mdebug_any(void);
    with that of the objects before it. */
 void mdebug_merge(struct object *obj);
 
-/* Add what has been merged to OUT, which is written to the file at OFFSET. */
-void mdebug_finish(struct buf *out, uint32_t offset);
+/* How many sections of the output that makes, and the name of the number I. */
+size_t mdebug_count(void);
+const char *mdebug_name(size_t i);
+/* Add the contents of that one to OUT, which is written to the file at OFFSET. */
+void mdebug_finish(size_t i, struct buf *out, uint32_t offset);
 
 /* A procedure: its name, its section or NULL, where it begins there and its size. */
 struct procedure {

@@ -8,6 +8,8 @@
 
 #include "link.h"
 
+/* With -sn-overlays the number of sections of overlays so far. */
+extern unsigned layout_part;
 struct outsec *layout_new_outsec(const char *name);
 /* The first output section NAME, or NULL. */
 struct outsec *layout_find(const char *name);
@@ -26,6 +28,8 @@ void layout_place(struct insec *s);
 void layout_place_reginfo(struct insec *s);
 /* The slot that takes the commons of OBJ, or those of small data. */
 struct slot *layout_common_slot(const struct object *obj, int small);
+/* Have the output section NAME even if nothing is in it. */
+void layout_force(const char *name);
 /* Place what the linker allocates itself. */
 void layout_place_own(void);
 /* What a symbol that is assigned an address in the output section O belongs to:

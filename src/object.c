@@ -402,17 +402,29 @@ static struct insec *new_section(struct object *obj, unsigned i, uint32_t type, 
     return s;
 }
 
-/* Whether NAME is a section of which only the first is linked and there has
-   been one. */
+/* Whether NAME is a section of which only the first is linked, */
+static int is_once(const char *name)
+{
+    return !strncmp(name, ".gnu.linkonce", 13);
+}
+
+/* and whether there has been one. */
 static int is_repeated(const char *name)
 {
     static struct strings once;
-    if (strncmp(name, ".gnu.linkonce", 13))
+    if (!is_once(name))
         return 0;
     if (strings_has(&once, name))
         return 1;
     strings_put(&once, name);
     return 0;
+}
+
+/* Whether a section is a comment, which is not linked without -comment. */
+static int is_unwanted(uint32_t type, const char *name)
+{
+    return !opt.keep_comment && !strcmp(name, ".comment") &&
+           (type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_DVP_OVERLAY_TABLE);
 }
 
 static void add_section(struct object *obj, unsigned i, const unsigned char *sh, const char *name)
@@ -425,6 +437,8 @@ static void add_section(struct object *obj, unsigned i, const unsigned char *sh,
     if (!is_linked && strcmp(name, ".stab"))
         return;
     if (is_repeated(name))
+        return;
+    if (is_unwanted(type, name))
         return;
     s = new_section(obj, i, type, get_le32(sh + 8) & SHF_KNOWN);
     /* Stabs of any type are merged if there are any that are linked. */
@@ -777,16 +791,6 @@ static void trace(const char *path)
         printf("%s\n", path);
 }
 
-/* Take the absolute symbols of OBJ and nothing else. */
-static void read_symbols(struct object *obj)
-{
-    object_rewind(obj);
-    obj->secs = xcalloc(obj->nsecs, sizeof *obj->secs);
-    obj->only_symbols = 1;
-    read_symbol_tables(obj);
-    sym_add_object(obj);
-}
-
 /* The section I of OBJ, or NULL if that has no relocations of its own. */
 static struct insec *relocated_section(const struct object *obj, unsigned i)
 {
@@ -795,6 +799,17 @@ static struct insec *relocated_section(const struct object *obj, unsigned i)
         if (obj->stabs[k]->index == i)
             return obj->stabs[k];
     return object_section(obj, i);
+}
+
+/* Whether the section I of OBJ is a comment or one that another object has as well. */
+static int is_left(const struct object *obj, unsigned i)
+{
+    const char *name;
+    if (i >= obj->nsecs)
+        return 0;
+    name = object_section_name(obj, i);
+    return is_unwanted(get_le32(obj->headers + i * SHDR_SIZE + 4), name) ||
+           (is_once(name) && !object_section(obj, i));
 }
 
 /* What counts of the number of the section that relocations are for: pointers to sections have
@@ -816,7 +831,7 @@ static void read_relocs(struct object *obj)
         const unsigned info = get_le32(s + 28), index = info & SECTION_BITS;
         struct insec *to = relocated_section(obj, index);
         size_t first = to ? to->nrel : 0;
-        if (get_le32(s + 4) != SHT_REL)
+        if (get_le32(s + 4) != SHT_REL || is_left(obj, get_le32(s + 28)))
             continue;
         rel = contents(obj, s);
         if (!obj->symtab_index && section_link(s) < n) {
@@ -882,6 +897,8 @@ static void read_object(struct object *obj)
     read_tables(obj);
 }
 
+int input_symbols;
+
 /* Whether the SIZE bytes at P are an object. */
 static int is_object(const unsigned char *p, size_t size)
 {
@@ -889,7 +906,7 @@ static int is_object(const unsigned char *p, size_t size)
         return 0;
     return opt.any_object ||
            (!memcmp(p + 4, "\1\1\1", 3) && get_le16(p + 16) == ET_REL &&
-            get_le16(p + 18) == EM_MIPS && get_le32(p + 20) == 1);
+            (get_le16(p + 18) == EM_MIPS || get_le16(p + 18) == EM_NONE) && get_le32(p + 20) == 1);
 }
 
 /* The object that is the SIZE bytes at DATA, with no more than its section headers
@@ -913,6 +930,8 @@ static struct object *open_object(const char *path, const char *member,
     obj->nsecs = get_le16(data + 48);
     /* The file has been read before to see what it is. */
     obj->in.chunk = SMALL_BUFFER_SIZE;
+    /* One for no machine is linked but does not count. */
+    input_symbols |= get_le16(data + 18) == EM_MIPS;
     object_read(obj, 0, EHDR_SIZE);
     obj->headers = object_read(obj, shoff, obj->nsecs * SHDR_SIZE);
     shstrndx = get_le16(data + 50);
@@ -926,14 +945,13 @@ static void add_object(struct object *obj)
 {
     objects = grow(objects, nobjects, sizeof *objects);
     objects[nobjects++] = obj;
+    obj->number = (unsigned)nobjects;
     read_object(obj);
 }
 
-void input_own(const char *name, const unsigned char *data, size_t size)
+void input_own(const char *name, unsigned char *data, size_t size)
 {
-    struct object *obj = open_object(name, NULL, data, size, 0);
-    obj->is_own = 1;
-    add_object(obj);
+    add_object(open_object(name, NULL, data, size, 0));
 }
 
 #define AR_MAGIC "!<arch>\n"
@@ -1098,11 +1116,9 @@ static int take_member(struct archive *a, uint32_t offset)
     /* Its size does not count. */
     obj = open_object(a->path, name, (const unsigned char *)h + AR_HEADER,
                       a->size - offset - AR_HEADER, offset + AR_HEADER);
-    if (!obj)
-        return 0;
-    trace(a->path);
-    add_object(obj);
-    return 1;
+    if (obj)
+        add_object(obj);
+    return obj != NULL;
 }
 
 /* Whether the entries I and K of the index of A are for the same member. */
@@ -1155,6 +1171,11 @@ static void take_all(struct archive *a)
             take_member(a, (uint32_t)at);
 }
 
+static int is_archive(const unsigned char *p, size_t size)
+{
+    return size >= 8 && !memcmp(p, AR_MAGIC, 8);
+}
+
 void input_set_directory(const char *dir)
 {
     directory = dir;
@@ -1170,18 +1191,16 @@ void input_add_directory(const char *dir)
    options and scripts have been. */
 static struct input {
     enum { FILE_INPUT, ARCHIVE_INPUT, SYMBOLS_INPUT, START_GROUP, END_GROUP } kind;
-    const char *path;
+    const char *path;           /* NULL for the ends of a group */
     unsigned char *data;
     size_t size;
-    int grouped;                /* it is one of a group, where only archives count */
     struct object *object;      /* if it is one that counts */
     struct archive *archive;    /* once it has been read, if it is one */
     int whole;                  /* all of its members are to be taken */
 } *inputs;
 static size_t ninputs;
 
-static void add_input(int kind, const char *path, unsigned char *data, size_t size,
-                      int grouped)
+static void add_input(int kind, const char *path, unsigned char *data, size_t size)
 {
     struct input *i;
     inputs = grow(inputs, ninputs, sizeof *inputs);
@@ -1190,24 +1209,19 @@ static void add_input(int kind, const char *path, unsigned char *data, size_t si
     i->path = path;
     i->data = data;
     i->size = size;
-    i->grouped = grouped;
-    /* One in a group does not count but has to be sound. */
-    i->object = kind == SYMBOLS_INPUT || kind == FILE_INPUT ?
-                open_object(path, NULL, data, size, 0) : NULL;
-    if (grouped)
-        i->object = NULL;
+    i->object = data ? open_object(path, NULL, data, size, 0) : NULL;
     i->archive = NULL;
-    i->whole = opt.whole_archive && (kind == ARCHIVE_INPUT || grouped);
+    i->whole = opt.whole_archive;
 }
 
 void input_start_group(void)
 {
-    add_input(START_GROUP, NULL, NULL, 0, 0);
+    add_input(START_GROUP, NULL, NULL, 0);
 }
 
 void input_end_group(void)
 {
-    add_input(END_GROUP, NULL, NULL, 0, 0);
+    add_input(END_GROUP, NULL, NULL, 0);
 }
 
 /* The name of STARTUP. */
@@ -1226,70 +1240,65 @@ static void move_to_front(void)
     inputs[0] = last;
 }
 
-/* Read the inputs that are scripts, which do not count in a group.  They may add
-   to the inputs.  An object for something else is an empty one. */
-static void read_scripts(void)
-{
-    size_t i;
-    for (i = 0; i < ninputs; i++) {
-        const struct input in = inputs[i];
-        if (in.kind == FILE_INPUT && !in.grouped && !in.object && in.size >= 8 &&
-            memcmp(in.data, AR_MAGIC, 8))
-            /* What has been read to see whether it is an archive is gone. */
-            script_read(in.path, file_text(in.data + 8));
-    }
-}
-
 void input_read_all(void)
 {
     size_t i;
-    read_scripts();
+    opt.whole_archive = 0;
+    /* A script may add to the inputs. */
     for (i = 0; i < ninputs; i++) {
-        struct input *in = &inputs[i];
-        if (in->kind == SYMBOLS_INPUT) {
-            if (in->object) {
-                trace(in->path);
-                read_symbols(in->object);
-            }
-        } else if (in->size >= 8 && !memcmp(in->data, AR_MAGIC, 8)) {
-            in->archive = new_archive(in->path, in->data, in->size);
-        } else if (in->object) {
-            trace(in->path);
-            add_object(in->object);
+        const struct input in = inputs[i];
+        if (in.kind != FILE_INPUT && in.kind != ARCHIVE_INPUT)
+            continue;
+        if (is_archive(in.data, in.size)) {
+            inputs[i].archive = new_archive(in.path, in.data, in.size);
+            input_symbols = 1;
+        } else if (in.kind == FILE_INPUT && !in.object) {
+            trace(in.path);
+            script_read(in.path, file_text(in.data));
         }
     }
+    for (i = 0; i < ninputs; i++)
+        if (inputs[i].kind == FILE_INPUT && inputs[i].object)
+            add_object(inputs[i].object);
 }
 
-/* Search the archives among the inputs from FROM to TO.  Returns whether any
-   member was taken. */
-static int search_inputs(size_t from, size_t to)
-{
-    int any = 0;
-    for (; from < to; from++)
-        if (inputs[from].archive) {
-            trace(inputs[from].path);
-            if (inputs[from].whole)
-                take_all(inputs[from].archive);
-            else
-                any |= search_archive(inputs[from].archive);
-        }
-    return any;
-}
-
+/* Search the archives in their order.  The end of a group goes back to where the last
+   one began as long as any member has been taken since for a symbol, even if it ends none.
+   The NAMED first inputs have been traced. */
 void input_search_archives(void)
 {
-    size_t i, start = 0;
-    int in_group = 0;
-    for (i = 0; i < ninputs; i++) {
-        if (inputs[i].kind == START_GROUP || (inputs[i].kind == END_GROUP && in_group)) {
-            /* Those between a start and the next one are not a group. */
-            while (search_inputs(start, i) && inputs[i].kind == END_GROUP)
-                ;
-            in_group = inputs[i].kind == START_GROUP;
-            start = i;
+    size_t i, group = ninputs, named = 0;
+    int in_group = 0, any = 0;
+    for (i = 0; i < ninputs; i++)
+        switch (inputs[i].kind) {
+        case START_GROUP:
+            if (in_group) {
+                warning(21, "Second start-group without end-group");
+                break;
+            }
+            in_group = 1;
+            group = i;
+            any = 0;
+            break;
+        case END_GROUP:
+            if (!in_group)
+                warning(29, "end-group without start-group");
+            in_group = 0;
+            if (any && group < ninputs)
+                i = group - 1;
+            break;
+        default:
+            if (inputs[i].archive) {
+                if (i >= named)
+                    trace(inputs[i].path);
+                named = i + 1 > named ? i + 1 : named;
+                if (inputs[i].whole)
+                    take_all(inputs[i].archive);
+                else
+                    any |= search_archive(inputs[i].archive);
+                inputs[i].whole = 0;
+            }
         }
-    }
-    search_inputs(start, ninputs);
 }
 
 /* Whether PATH ends with ".", which only a directory has. */
@@ -1299,25 +1308,18 @@ static int is_directory(const char *path)
     return n > 1 && path[n - 1] == '.' && is_separator((unsigned char)path[n - 2]);
 }
 
-/* The name of the file that was found last: the path of its directory and what it
-   was given as. */
-static char *found_name;
-
 static unsigned char *find_in(const char *dir, const char *path, char **found, size_t *size)
 {
-    char *base = !dir ? NULL : *dir ? full_path(dir) : xstrdup("");
-    char *name = dir ? xasprintf("%s/%s", base, path) : xstrdup(path), *full = full_path(name);
+    char *name = dir ? xasprintf("%s/%s", dir, path) : xstrdup(path), *full = full_path(name);
     unsigned char *p = is_directory(name) ? NULL : read_file(full, size);
-    free(base);
     if (p) {
+        trace(dir ? xasprintf("%s\\%s", dir, path) : name);
         *found = full;
-        free(found_name);
-        found_name = name;
-        return p;
+    } else {
+        free(full);
     }
     free(name);
-    free(full);
-    return NULL;
+    return p;
 }
 
 unsigned char *input_find(const char *path, char **found, size_t *size)
@@ -1340,14 +1342,30 @@ static int same_path(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Whether the file found last is one of the inputs, which it is not if its name
-   is other than its path.  Those in a group do not count. */
-static int is_given(void)
+/* Whether the file PATH in the directory DIR is one of the inputs, which it is not if
+   its name is other than its path. */
+static int input_in(const char *dir, const char *path)
 {
+    char *name = dir ? xasprintf("%s/%s", dir, path) : NULL;
+    const char *full = file_pattern(dir ? name : path);
     size_t i;
     for (i = 0; i < ninputs; i++)
-        if (inputs[i].kind == FILE_INPUT && !inputs[i].grouped &&
-            same_path(inputs[i].path, found_name))
+        if (inputs[i].kind == FILE_INPUT && same_path(inputs[i].path, full))
+            break;
+    free(name);
+    return i < ninputs;
+}
+
+/* Whether the file PATH has been given. */
+static int given(const char *path)
+{
+    size_t i;
+    if (is_separator((unsigned char)*path))
+        return input_in(NULL, path);
+    if (input_in(directory, path))
+        return 1;
+    for (i = 0; i < ndirs; i++)
+        if (input_in(dirs[i], path))
             return 1;
     return 0;
 }
@@ -1357,6 +1375,8 @@ static unsigned char *open_file(const char *path, char **found, size_t *size)
     unsigned char *data = input_find(path, found, size);
     if (!data)
         fatal(32, "Could not open file \"%s\"", path);
+    if (opt.trace && is_object(data, *size))
+        printf("%s\n", *found);
     return data;
 }
 
@@ -1365,16 +1385,19 @@ void input_just_symbols(const char *path)
     size_t size;
     char *found;
     unsigned char *data = open_file(path, &found, &size);
-    add_input(SYMBOLS_INPUT, found, data, size, 0);
+    add_input(SYMBOLS_INPUT, found, data, size);
+    input_symbols |= is_object(data, size) || is_archive(data, size);
 }
 
 void input_file(const char *path, int again, int in_group)
 {
     size_t size;
     char *found;
-    unsigned char *data = open_file(path, &found, &size);
-    if (again || !is_given())
-        add_input(FILE_INPUT, found, data, size, in_group);
+    unsigned char *data;
+    if (!again && given(path))
+        return;
+    data = open_file(path, &found, &size);
+    add_input(FILE_INPUT, found, data, size);
     if (again && !in_group && first && !strcmp(path, first))
         move_to_front();
 }
@@ -1384,7 +1407,7 @@ void input_archive(const char *path)
     size_t size;
     char *found;
     unsigned char *data = open_file(path, &found, &size);
-    add_input(ARCHIVE_INPUT, found, data, size, 0);
+    add_input(ARCHIVE_INPUT, found, data, size);
 }
 
 void input_library(const char *name)

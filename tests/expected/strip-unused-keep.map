@@ -3,8 +3,8 @@ Address  Size     Align Out     In      File    Symbol
 00100000 0000001c     4 .text
 00100000 0000001c     4         .text
 00100000 0000001c     4                 0.o
-00100008 0000000c     0                         unused
 00100000 00000008     0                         _start
+00100008 0000000c     0                         unused
 00100014 00000008     0                         used
 0010001c 00000000     1         <default>
 00100020 00000014     8 .data

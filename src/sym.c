@@ -103,8 +103,7 @@ void sym_remove_marked(void)
     symbols_tail = p;
 }
 
-/* Whether S is of a function that is left out. */
-static int is_gone(const struct symbol *s)
+int sym_gone(const struct symbol *s)
 {
     return s->removed && !s->only_mapped;
 }
@@ -112,7 +111,7 @@ static int is_gone(const struct symbol *s)
 int sym_defined(const char *name)
 {
     const struct symbol *s = sym_find(name);
-    return s && s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON && !is_gone(s);
+    return s && s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON && !sym_gone(s);
 }
 
 uint32_t sym_address(const struct symbol *s)
@@ -192,8 +191,9 @@ static void multiply_defined(const struct symbol *s, struct object *obj,
     unsigned shndx = get_le16(p + 14);
     const struct insec *sec = shndx < obj->nsecs ? obj->secs[shndx] : NULL;
     uint32_t value = get_le32(p + 4);
-    struct place first = first_place(s);
+    struct place first;
     warning_at(object_place(obj, sec, value), 19, "Symbol '%s' multiply defined.", s->name);
+    first = first_place(s);
     if (s->script)
         warning_at(first, 0, "...First in assignment in script");
     else
@@ -311,8 +311,7 @@ void sym_add_object(struct object *obj)
             continue;
         obj->globals[i] = s;
         if (shndx == SHN_COMMON || shndx == SHN_MIPS_SCOMMON) {
-            if (!obj->only_symbols)
-                add_common(s, obj, p, shndx == SHN_MIPS_SCOMMON);
+            add_common(s, obj, p, shndx == SHN_MIPS_SCOMMON);
         } else if ((p[12] >> 4 != STB_GLOBAL && p[12] >> 4 != STB_WEAK) ||
                    (shndx != SHN_ABS && !object_section(obj, shndx))) {
             /* It is in nothing that is linked. */
