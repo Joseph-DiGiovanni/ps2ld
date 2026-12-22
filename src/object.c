@@ -37,8 +37,8 @@ struct archive {
     size_t names_size;
     const char *long_names;
     size_t long_names_size;
-    uint32_t *loaded;               /* the offsets of the members taken */
-    size_t nloaded;
+    unsigned char *tried;           /* the symbols whose member has been wanted */
+    uint32_t last;                  /* the offset of the last member taken */
 };
 
 static const char *directory = ".", **dirs;
@@ -911,8 +911,6 @@ static struct object *open_object(const char *path, const char *member,
     obj->start = start;
     shoff = get_le32(data + 32);
     obj->nsecs = get_le16(data + 48);
-    if (!obj->nsecs)
-        object_read_error(obj);
     /* The file has been read before to see what it is. */
     obj->in.chunk = SMALL_BUFFER_SIZE;
     object_read(obj, 0, EHDR_SIZE);
@@ -942,20 +940,19 @@ void input_own(const char *name, const unsigned char *data, size_t size)
 #define AR_HEADER 60
 /* Where the first member is. */
 #define AR_FIRST 8
+/* The offset of a symbol of no member. */
+#define NO_MEMBER 0xffffffff
 
 NORETURN static void archive_error(const struct archive *a)
 {
     fatal(0, "Error reading from file %s", a->path);
 }
 
-/* The header of the member at OFFSET, or NULL if that is behind the end of the
-   archive. */
+/* The header of the member at OFFSET, or NULL if there is no more of the archive. */
 static const char *member_header(const struct archive *a, size_t offset)
 {
-    if (offset >= a->size)
+    if (offset >= a->size || a->size - offset <= AR_HEADER)
         return NULL;
-    if (a->size - offset < AR_HEADER)
-        archive_error(a);
     return (const char *)a->data + offset;
 }
 
@@ -984,32 +981,64 @@ static struct archive *new_archive(const char *path, const unsigned char *data, 
     return a;
 }
 
-/* Find the member of A whose name begins with NAME.  The members are taken to follow
-   each other without padding. */
+/* Find the member of A whose name begins with NAME. */
 static const char *find_member(const struct archive *a, const char *name)
 {
     size_t at = AR_FIRST;
     const char *h;
     while ((h = member_header(a, at)) != NULL && strncmp(h, name, strlen(name)))
-        at += AR_HEADER + member_size(h);
+        at += AR_HEADER + align_up(member_size(h), 2);
     if (h && member_size(h) > a->size - at - AR_HEADER)
         archive_error(a);
     return h;
+}
+
+/* Make the index of A, which has none, from the symbols of its members. */
+static void make_index(struct archive *a)
+{
+    struct buf names = {0}, index = {0};
+    size_t at;
+    const char *h;
+    for (at = AR_FIRST; (h = member_header(a, at)) != NULL;
+         at += AR_HEADER + align_up(member_size(h), 2)) {
+        struct object *obj = open_object(a->path, NULL, (const unsigned char *)h + AR_HEADER,
+                                         a->size - at - AR_HEADER, at + AR_HEADER);
+        unsigned i;
+        if (!obj)
+            continue;
+        read_symbol_tables(obj);
+        for (i = 0; i < obj->nsyms; i++) {
+            const unsigned char *p = obj->symtab + i * SYM_SIZE;
+            const char *name = object_string(obj, get_le32(p));
+            if (p[12] >> 4 == STB_LOCAL || get_le16(p + 14) == SHN_UNDEF)
+                continue;
+            buf_put(&names, name, strlen(name) + 1);
+            buf_put32(&index, at >> 24 | (at >> 8 & 0xff00) | (at << 8 & 0xff0000) | at << 24);
+            a->nsyms++;
+        }
+    }
+    a->index = index.p;
+    a->names = (const char *)names.p;
+    a->names_size = names.len;
 }
 
 static void read_index(struct archive *a)
 {
     const char *h = find_member(a, "/ ");
     size_t n;
-    if (!h)
-        fatal(0, "Could not find symbol table in library %s", a->path);
+    if (!h) {
+        make_index(a);
+        return;
+    }
     n = member_size(h);
     a->index = (const unsigned char *)h + AR_HEADER + 4;
     if (n < 4)
         return;
     a->nsyms = get_be32(a->index - 4);
-    if (a->nsyms > (n - 4) / 4)
+    if (a->nsyms > (n - 4) / 4) {
+        a->nsyms = 0;
         return;
+    }
     a->names_size = n - 4 - 4 * a->nsyms;
     a->names = (const char *)a->index + 4 * a->nsyms;
     if (a->names_size && a->names[a->names_size - 1])
@@ -1042,24 +1071,29 @@ static char *member_name(struct archive *a, const char *h)
     end = memchr(p, '/', n);
     if (!end)
         end = memchr(p, ' ', n);
-    return xstrndup(p, end ? (size_t)(end - p) : n);
+    if (end)
+        n = (size_t)(end - p);
+    else
+        error(52, "Error reading lib. Expected a \"/\" char in module name \"%.*s\" in lib %s",
+              (int)n, p, a->path);
+    return xstrndup(p, n);
 }
 
-/* Take the member at OFFSET unless it has been.  Returns whether it was
+/* Take the member at OFFSET unless it is the last one that has been.  Returns whether it was
    taken now. */
 static int take_member(struct archive *a, uint32_t offset)
 {
     const char *h, *name;
     struct object *obj;
-    size_t i;
-    for (i = 0; i < a->nloaded; i++)
-        if (a->loaded[i] == offset)
-            return 0;
+    if (offset == NO_MEMBER)
+        return 0;
+    offset = align_up(offset, 2);
+    if (offset == a->last)
+        return 0;
     h = member_header(a, offset);
     if (!h)
         archive_error(a);
-    a->loaded = grow(a->loaded, a->nloaded, sizeof *a->loaded);
-    a->loaded[a->nloaded++] = offset;
+    a->last = offset;
     name = member_name(a, h);
     /* Its size does not count. */
     obj = open_object(a->path, name, (const unsigned char *)h + AR_HEADER,
@@ -1071,34 +1105,52 @@ static int take_member(struct archive *a, uint32_t offset)
     return 1;
 }
 
+/* Whether the entries I and K of the index of A are for the same member. */
+static int is_same_member(const struct archive *a, size_t i, size_t k)
+{
+    return !memcmp(a->index + 4 * i, a->index + 4 * k, 4);
+}
+
 /* Take the members of A that define undefined symbols until there are no
    more.  Returns whether there was any. */
 static int search_archive(struct archive *a)
 {
     int any = 0, more;
-    if (!a->index)
+    if (!a->index) {
         read_index(a);
+        a->tried = xcalloc(a->nsyms, 1);
+    }
     do {
         const char *name = a->names, *end = name + a->names_size;
-        size_t i;
+        size_t i, k;
         more = 0;
         for (i = 0; i < a->nsyms && name < end; i++, name += strlen(name) + 1) {
             const struct symbol *s = sym_find(name);
-            if (s && s->kind == SYM_UNDEFINED && s->listed && s->bind != STB_WEAK && !s->script)
-                more |= take_member(a, get_be32(a->index + 4 * i));
+            if (!s || s->kind != SYM_UNDEFINED || !s->listed || s->bind == STB_WEAK || s->script ||
+                a->tried[i])
+                continue;
+            /* What follows for the same member is not looked at any more, either. */
+            for (k = i; k < a->nsyms && is_same_member(a, i, k); k++)
+                a->tried[k] = 1;
+            if (take_member(a, get_be32(a->index + 4 * i))) {
+                more = 1;
+                if (s->kind == SYM_UNDEFINED)
+                    error(4, "Symbol '%s' was not found in %s", name,
+                          objects[nobjects - 1]->name);
+            }
         }
         any |= more;
     } while (more);
     return any;
 }
 
-/* Take all members of A, in the order of the file.  They are taken again each time. */
+/* Take all members of A, in the order of the file. */
 static void take_all(struct archive *a)
 {
     size_t at;
     const char *h;
-    a->nloaded = 0;
-    for (at = AR_FIRST; (h = member_header(a, at)) != NULL; at += AR_HEADER + member_size(h))
+    for (at = AR_FIRST; (h = member_header(a, at)) != NULL;
+         at += AR_HEADER + align_up(member_size(h), 2))
         if (strncmp(h, "/ ", 2) && strncmp(h, "//", 2))
             take_member(a, (uint32_t)at);
 }

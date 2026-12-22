@@ -276,6 +276,24 @@ def place(data, name):
 TYPE, FLAGS, OFFSET, SIZE, LINK, INFO, ENTRY = 1, 2, 4, 5, 6, 7, 9
 
 
+def reindexed(data, *entries):
+    """The archive DATA with another index of the ENTRIES (symbol, number of its member)."""
+    end = 68 + int(data[56:66])
+    names = b''.join(s.encode() + b'\0' for s, i in entries)
+    names += bytes(len(names) & 1)
+    size = 4 + 4 * len(entries) + len(names)
+    index = struct.pack('>I', len(entries))
+    for s, i in entries:
+        index += struct.pack('>I', struct.unpack_from('>I', data, 72 + 4 * i)[0] + 68 + size - end)
+    return data[:56] + b'%-10d' % size + data[66:68] + index + names + data[end:]
+
+
+def calling(name, *others):
+    """An object that defines NAME and refers to OTHERS."""
+    return obj([Sec('.text', 't', bytes(8), relocs=[(4 * i, 2, n) for i, n in enumerate(others)])],
+               [(name, '.text', 0, 8, 1, 2)] + [(n, 'UND', 0, 0, 1, 0) for n in others])
+
+
 def second_header(data):
     """DATA with debugging information at an offset that is not reached: where it is read from at
     first there is something else."""
@@ -502,6 +520,11 @@ CASES = [
     ('strip-defined-again', [AGAIN_DEFINED], script(''), ['-strip-unused', '-e', 'last']),
     ('relocations-linked-to-nothing', [UNLINKED], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
+    ('index-of-one-member',
+     [calling('_start', 'first'),
+      reindexed(archive(('a.o', calling('first', 'second'), 'first'),
+                        ('b.o', calling('second', 'more'), 'second')),
+                ('first', 0), ('more', 0), ('second', 1))], script(''), []),
     ('debug-second-header', [second_header(DEBUG)], script('.data : { *(.data) }'),
      ['-noinhibit-exec']),
     ('stabs-own-strings', [OWN_STRINGS], script(''), []),
