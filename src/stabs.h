@@ -22,6 +22,10 @@ int stabs_any(void);
    objects before it. */
 void stabs_merge(struct insec *s, const unsigned char *p);
 
+/* The stabs S with the table of relocations that follows that of T, or with the first one
+   if T is NULL.  Those with the last one are S itself, behind which there is NULL. */
+struct insec *stabs_table(struct insec *s, const struct insec *t);
+
 /* The merged stabs and their strings. */
 extern struct buf stabs;
 extern struct strings stabs_strings;

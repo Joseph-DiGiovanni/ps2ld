@@ -1,0 +1,5 @@
+status 1
+ps2ld 2.3.7.513 @ ps2ld
+x.c(1) : error: L0047:Could not make reference to global symbol q
+x.c(1) : error: L0039:Reference to undefined symbol q in file 0.o
+x.c(1) : error: L0039:Reference to undefined symbol q in file 0.o

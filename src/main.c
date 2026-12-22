@@ -37,6 +37,7 @@ static void usage(void)
           "                     : Set entry point\n"
           "-G<value> --gpsize=<value>\n"
           "                     : Set maximum size of gp relative variables\n"
+          "-keep file           : Keeps all symbols listed in file\n"
           "-l<file>             : Include library 'lib<file>.a'\n"
           "-no-keep-memory      : Use less memory when linking\n"
           "-print-map -M        : Print map file to stdout\n"
@@ -65,6 +66,7 @@ enum action {
     ENTRY, UNDEFINED, GPSIZE, LIBRARY, LIBRARY_FILE, LIBRARY_PATH, PATH, DEFSYM, JUST_SYMBOLS,
     RETAIN, SECTION_ADDRESS,
     BANNER, NOT_SUPPORTED, FORMAT, FORCE_SECTION, RELOCATABLE, STRIP_ALL,
+    KEEP, STRIP_DATA,
 };
 
 /* How an option takes its operand.  All options can be written with one or
@@ -123,8 +125,10 @@ static const struct option {
     {.name = "sort-common", .action = SET, .flag = &opt.sort_common},
     {.name = "warn-common", .action = SET, .flag = &opt.warn_common},
     {.name = "strip-unused", .action = SET, .flag = &opt.strip_unused},
+    {.name = "strip-unused-data", .action = STRIP_DATA},
     {.name = "report-unused", .action = SET, .flag = &opt.report_unused},
     {.name = "comment", .action = SET, .flag = &opt.keep_comment},
+    {.name = "keep", .form = VALUE, .action = KEEP},
     {.name = "S-lib", .action = SET, .flag = &opt.strip_debug_lib},
     {.name = "s-lib", .action = SET, .flag = &opt.strip_all_lib},
     {.name = "sn-full-map", .action = SET, .flag = &opt.full_map},
@@ -329,6 +333,9 @@ static void apply(const struct option *o, const char *arg, const char *operand)
             fatal(62, "Can not use option -%s with options -r, -relocatable or -Ur\n", o->name);
         opt.strip_all = 1;
         break;
+    case STRIP_DATA:
+        opt.strip_unused = opt.strip_data = 1;
+        break;
     case BANNER:
         msg_banner(stdout);
         break;
@@ -337,6 +344,9 @@ static void apply(const struct option *o, const char *arg, const char *operand)
         break;
     case FORMAT:
         error(0, "Unrecognised output format -oformat %s", operand);
+        break;
+    case KEEP:
+        unused_keep(operand);
         break;
     case FORCE_SECTION:
         if (!*operand)
@@ -439,6 +449,7 @@ int main(int argc, char **argv)
     if (opt.report_unused || opt.strip_unused)
         unused_find();
     layout_run();
+    unused_hide_commons();
     if (opt.map)
         map_write();
     if (opt.trace && input_symbols)

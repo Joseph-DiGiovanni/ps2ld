@@ -1,5 +1,13 @@
-Unused functions :
+Unused objects :
 
+Strip 
 
-Total 0 bytes can be saved by stripping 0 unused functions
+Up to a total of 0 bytes will be saved by stripping 0 unused objects.
+Some padding bytes will be left.
 
+================================================
+Objects that are referenced from objects that can not be stripped.
+------------------------------------------------------------------
+================================================
+Objects that have not been stripped and the object they reference.
+------------------------------------------------------------------

@@ -28,6 +28,15 @@ int stabs_any(void)
     return stabs_wanted && stabs_kept();
 }
 
+struct insec *stabs_table(struct insec *s, const struct insec *t)
+{
+    if (t == s)
+        return NULL;
+    if (!t)
+        t = s;
+    return t->more ? t->more : s;
+}
+
 /* Put the entry for the file in front of the first one of an object. */
 static void begin(void)
 {

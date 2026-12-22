@@ -38,7 +38,7 @@ static void symbol(FILE *f, uint32_t addr, const struct symbol *y)
 {
     int own = y->sec && !y->sec->obj;
     int by_other = opt.full_map && !own && y->kind != SYM_ABSOLUTE;
-    line(f, addr + y->mapped, y->size, by_other ? (unsigned)y->other : y->align, 3, y->name);
+    line(f, addr, y->size, by_other ? (unsigned)y->other : y->align, 3, y->name);
 }
 
 static void slot(FILE *f, const struct slot *t, const char *name)
@@ -49,7 +49,7 @@ static void slot(FILE *f, const struct slot *t, const char *name)
         const struct insec *s = t->secs[i];
         line(f, s->addr, s->size, s->align, 2, s->obj ? s->obj->name : s->label);
         for (k = 0; k < s->nsyms; k++)
-            symbol(f, sym_address(s->syms[k]), s->syms[k]);
+            symbol(f, sym_address(s->syms[k]) - s->syms[k]->ahead, s->syms[k]);
     }
 }
 

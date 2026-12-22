@@ -1,0 +1,5 @@
+status 1
+ps2ld 2.3.7.513 @ ps2ld
+x.c(1) : warning: L0061:Could not make reference to section '' from section '.text'
+x.c(1) : error: L0046:Could not make reference to local symbol r
+Unknown source file(1) : error: L0049:Reference to undefined section number 0x32 in file 0.o

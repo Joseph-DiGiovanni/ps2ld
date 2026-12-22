@@ -374,6 +374,18 @@ static unsigned section_link(const unsigned char *sh)
     return get_le32(sh + 24) & 0x1fffffff;
 }
 
+const unsigned char *object_names(const struct insec *s)
+{
+    const struct object *obj = s->obj;
+    const char *names = NULL;
+    if (s->index == obj->names_index)
+        names = obj->secnames;
+    else if (obj->symtab_index && !obj->symbases && s->size < TOO_LARGE &&
+             s->index == section_link(obj->headers + obj->symtab_index * SHDR_SIZE))
+        names = obj->strtab;
+    return s->size ? (const unsigned char *)names : NULL;
+}
+
 const char *object_linked_strings(const struct insec *s, const unsigned char *p, size_t *size)
 {
     unsigned link = section_link(s->obj->headers + s->index * SHDR_SIZE);
@@ -827,6 +839,11 @@ unsigned object_own_symbol(const struct object *obj, unsigned sym)
            object_table_symbol(obj, sym) : sym;
 }
 
+size_t object_count_relocs(const struct insec *s)
+{
+    return s->rel_index ? count_relocs(s->obj, s->obj->headers + s->rel_index * SHDR_SIZE) : 0;
+}
+
 /* Read the register information S. */
 static void read_reginfo(struct insec *s)
 {
@@ -898,34 +915,43 @@ static void read_relocs(struct object *obj)
     unsigned i, n = obj->nsecs, base;
     if (obj->symtab_index)
         sym_add_object(obj);
-    /* The functions are in the debugging information. */
-    if (obj->mdebug_index && (opt.strip_unused || opt.report_unused))
-        mdebug_read(obj);
     for (i = 0; i < n; i++) {
         const unsigned char *s = obj->headers + i * SHDR_SIZE, *rel;
         struct insec *first = object_section(obj, get_le32(s + 28)), *to;
         struct insec *stab = stab_section(obj, get_le32(s + 28));
+        int is_known;
         if (get_le32(s + 4) != SHT_REL || is_left(obj, get_le32(s + 28)))
             continue;
         rel = relocations(obj, s, 0);
         /* Relocations take the place of what they are for. */
         obj->lost = is_symbols(obj, get_le32(s + 28)) ? get_le32(s + 28) : 0;
-        /* The last table for a section is the one that counts. */
+        /* For stabs that are merged all tables count. */
+        if (stab && stab->rel_index) {
+            struct insec **end = &stab->more;
+            while (*end)
+                end = &(*end)->more;
+            *end = xmalloc(sizeof **end);
+            **end = *stab;
+            (*end)->more = NULL;
+        }
+        /* The last one for a section is the one that counts otherwise. */
         for (to = first; to; to = to->other) {
             to->rel_index = i;
             set_relocs(to, s, rel);
-            if (unused_counts(to))
-                to->data = object_contents(to);
         }
-        if (stab) {
+        if (stab && stab != first) {
             stab->rel_index = i;
             set_relocs(stab, s, rel);
         }
         /* Those for sections that are not linked count, too. */
-        if (has_symbols(obj, s, &base))
+        is_known = has_symbols(obj, s, &base);
+        if ((!first || !unused_check(first, is_known)) && is_known)
             sym_add_references(obj, rel, count_relocs(obj, s));
-        if (first)
-            unused_check(first, 0);
+        if (is_known && !first) {
+            obj->loose = grow(obj->loose, obj->nloose, sizeof *obj->loose);
+            obj->loose[obj->nloose].rel = rel;
+            obj->loose[obj->nloose++].n = count_relocs(obj, s);
+        }
     }
     if (!obj->globals)
         sym_add_object(obj);
@@ -948,6 +974,7 @@ static void read_tables(struct object *obj)
     static const unsigned char none[MDEBUG_HEADER_SIZE];
     unsigned i, n = obj->nsecs;
     read_symbol_tables(obj);
+    unused_add(obj);
     for (i = 0; i < n; i++) {
         const unsigned char *s = obj->headers + i * SHDR_SIZE;
         if (get_le32(s + 4) != SHT_MIPS_DEBUG || !obj->has_machine)

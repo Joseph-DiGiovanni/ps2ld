@@ -1,0 +1,6 @@
+status 1
+ps2ld 2.3.7.513 @ ps2ld
+Command line : error: L0002:Failed to SetFilePointer("0.o")
+Command line : error: L0002:Failed to SetFilePointer("0.o")
+x.c(1) : error: No corresponding HI patch for LO patch 1 in file 0.o
+x.c(1) : error: No corresponding LO patch for HI patch 2 in file 0.o

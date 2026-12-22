@@ -30,6 +30,9 @@ void layout_place_reginfo(struct insec *s);
 struct slot *layout_common_slot(const struct object *obj, int small);
 /* Have the output section NAME even if nothing is in it. */
 void layout_force(const char *name);
+/* The commons that have been placed, in that order. */
+extern struct symbol **layout_commons;
+extern size_t layout_ncommons;
 /* Place what the linker allocates itself. */
 void layout_place_own(void);
 /* What a symbol that is assigned an address in the output section O belongs to:

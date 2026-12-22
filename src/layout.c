@@ -358,6 +358,9 @@ static int compare_commons(const void *a, const void *b)
     return c != d ? (c > d) - (c < d) : (x->index > y->index) - (x->index < y->index);
 }
 
+struct symbol **layout_commons;
+size_t layout_ncommons;
+
 static void place_commons(void)
 {
     struct symbol *s, **all = NULL;
@@ -372,7 +375,8 @@ static void place_commons(void)
         qsort(all, n, sizeof *all, compare_commons);
     for (i = 0; i < n; i++)
         place_common(all[i]);
-    free(all);
+    layout_commons = all;
+    layout_ncommons = n;
 }
 
 /* Define the symbols of PROVIDE that something refers to that is not weak. */

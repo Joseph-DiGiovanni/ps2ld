@@ -33,6 +33,7 @@ struct options {
     int trace;
     int whole_archive;          /* for the inputs that follow */
     int keep_output;            /* -noinhibit-exec */
+    int strip_data;             /* -strip-unused-data: data as well as functions */
     int strip_unused;
     int report_unused;
     int no_keep_memory;
@@ -52,6 +53,37 @@ struct outsec;
    common symbol or the register information. */
 struct symbol;
 
+/* A part of a section that is left out. */
+struct cut {
+    uint32_t start, size;       /* the bytes that go */
+    uint32_t extent;            /* the size of the function, whose symbols go */
+    struct symbol *own;         /* that of the function */
+};
+
+/* What a relocation is like where functions are left out. */
+struct relinfo {
+    uint32_t offset;            /* where it was, */
+    unsigned number;            /* and which one */
+    uint32_t low;               /* the low half that goes with a high one, */
+    unsigned low_number;        /* and the number of its relocation */
+    uint32_t high;              /* the high half that goes with a low one, */
+    int no_high;                /* and whether there is none for its symbol */
+    int moved;                  /* it goes before another one */
+};
+
+/* A table of relocations with the symbols that the object had when it was read. */
+struct checked {
+    unsigned index;             /* the section it is from */
+    const unsigned char *rel;
+    size_t nrel;
+    const unsigned char *symtab;
+    const char *strtab;
+    size_t strsize;
+};
+
+/* No low half; sign-extended ones are never this. */
+#define NO_LOW 0x10000u
+
 struct insec {
     const char *name;
     struct object *obj;         /* NULL for one of the linker's own */
@@ -65,14 +97,25 @@ struct insec {
     unsigned rel_index;         /* the section with its relocations, or 0 */
     const unsigned char *rel;   /* the relocations of the object */
     size_t nrel;
+    struct checked *checked;    /* those that count for finding what is used */
+    size_t nchecked;
+    int whole;                  /* its functions are cut out once it is relocated */
+    struct relinfo *relinfo;    /* what leaving out functions changes for each
+                                   of them, or NULL */
+    const unsigned char *given_rel; /* the relocations before that, */
+    size_t given_nrel;          /* and how many */
     unsigned char *dropped;     /* those that a relocatable output is without */
+    struct insec *more;         /* of stabs, the same ones with the tables before this one, or
+                                   of one of these the one with the next of them */
     struct insec *names;        /* of a table of overlays, the section with their names */
     struct insec *other;        /* the same one if it is linked twice, as names as well, or
                                    NULL */
     struct slot *slot;          /* where it is placed, or NULL */
     uint32_t addr;
-    struct func *funcs;         /* the functions in it, for -strip-unused */
-    int is_cut;                 /* any of them is left out, once it is relocated */
+    struct func **funcs;        /* the functions in it, for -strip-unused */
+    size_t nfuncs;
+    struct cut *cuts;           /* what that leaves out, in ascending order */
+    size_t ncuts;
     struct symbol **syms;       /* the global symbols defined in it */
     size_t nsyms;
     const unsigned char *symtab;    /* what the table of symbols of the object was when it
@@ -95,6 +138,11 @@ struct file {
     size_t size;
     size_t at;                  /* where reading goes on */
     const struct buf *output;   /* what there is of the output if that is this file */
+};
+
+struct rels {
+    const unsigned char *rel;
+    size_t n;
 };
 
 struct object {
@@ -130,12 +178,11 @@ struct object {
     const unsigned char *local_symtab;  /* that with the local symbols of the output, */
     const char *local_strtab;           /* and its strings */
     size_t local_strsize;
-    size_t first_func, nfuncs;  /* its functions, for -strip-unused, */
-    int is_cut;                 /* and whether any of them is left out */
-    int lost_commons;           /* its commons are only in the map */
     struct symbol **globals;    /* by symbol index, NULL for local ones */
     unsigned *locals;           /* the indexes of those in a relocatable output */
     unsigned char *gone;        /* which of those are left out, or NULL */
+    struct rels *loose;         /* the relocations of sections that are not linked */
+    size_t nloose;
     struct insec **stabs;       /* its sections of stabs, whatever their type */
     size_t nstabs;
     const unsigned char *mdebug;    /* its symbolic header */
@@ -172,9 +219,12 @@ struct symbol {
     int required;               /* it has to be found */
     unsigned entered;           /* the number of the assignment or the -u that
                                    made it one of the script or a required one */
+    int needed;                 /* by what cannot be left out */
+    unsigned since;             /* the number of the object that was read when it was new, or 0 */
     int removed;                /* it is not to be in the output */
     int only_mapped;            /* it is removed, but not from the map */
-    uint32_t mapped;            /* what its value in the map is higher by */
+    uint32_t ahead;             /* what the map takes from its value */
+    uint32_t shift;             /* how far down leaving out functions moved it */
     int listed;                 /* it is in the list of symbols */
     struct object *obj;         /* that defines it, or relocates with it first */
     unsigned wanted;            /* the number of those that relocations refer to, by when OBJ did */

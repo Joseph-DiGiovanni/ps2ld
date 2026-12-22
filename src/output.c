@@ -325,9 +325,7 @@ static void wrote(const unsigned char *p, uint32_t offset, uint32_t len)
 }
 
 /* Fill O from the address FROM to TO with the 16 bits of FILL.  Only the first of
-   these have to be within the sections; what is behind them is not written.  An output
-   section that is not in the file, as one is of which the addresses go back to where it
-   began, has its place at the start of it, where there is none for contents. */
+   these have to be within the sections; what is behind them is not written. */
 static void fill_gap(const struct outsec *o, uint32_t from, uint32_t to, uint32_t fill)
 {
     uint32_t offset = o->offset + (from - o->addr);
@@ -366,17 +364,48 @@ static void fill_gap(const struct outsec *o, uint32_t from, uint32_t to, uint32_
     position = offset + (uint32_t)n;
 }
 
-/* Where sections are put together with -no-keep-memory.  What a file does not have of one is
-   what is left of those before it.  Larger ones are not kept there. */
+/* Whether there is anything of S to be read. */
+static int is_read(const struct insec *s)
+{
+    return s->obj && s->type != SHT_NOBITS && s->type != SHT_MIPS_REGINFO;
+}
+
+/* Where sections are put together with -no-keep-memory or -strip-unused.  What a file does not
+   have of one is what is left of those before it.  Larger ones are not kept there. */
 #define MAX_SCRATCH 0x4000000
 static struct buf scratch;
-
 /* One that was too large for the memory has left none for the others. */
 static int no_scratch;
 
 static int uses_scratch(size_t size)
 {
-    return size && size <= MAX_SCRATCH && opt.no_keep_memory;
+    return size && size <= MAX_SCRATCH && (opt.no_keep_memory || opt.strip_unused);
+}
+
+/* The SIZE bytes of the section S at P without the functions that it is left out of.  What
+   is behind them stays as it is. */
+static unsigned char *cut_out(const struct insec *s, const unsigned char *p, size_t size)
+{
+    unsigned char *left = unused_cut(s, p, (uint32_t)size);
+    if (uses_scratch(size) && size <= scratch.len)
+        memcpy(scratch.p, left, size);
+    return left;
+}
+
+/* Put the SIZE bytes DATA of S at P and relocate them there or, if they are put together there,
+   in the scratch memory, where relocations behind their end find what is left of others. */
+static void relocate_to(struct insec *s, unsigned char *p, const unsigned char *data,
+                        uint32_t size)
+{
+    const int is_scratch = uses_scratch(size) && size <= scratch.len;
+    if (is_scratch) {
+        memcpy(scratch.p, data, size);
+        relocate(s, scratch.p, 0, (uint32_t)scratch.len - size);
+        data = scratch.p;
+    }
+    memcpy(p, data, size);
+    if (!is_scratch)
+        relocate(s, p, 0, 0);
 }
 
 /* The image has whole pages. */
@@ -386,12 +415,16 @@ static size_t room_at(uint32_t offset)
     return offset - contents_start < size ? size - (offset - contents_start) : 0;
 }
 
-static const unsigned char *read_contents(const struct insec *s)
+static void read_contents(struct insec *s)
 {
-    const size_t size = s->is_cut ? s->full_size : s->size;
+    const size_t size = s->ncuts ? s->full_size : s->size;
     const int is_direct = has_image() && !opt.strip_unused && s->slot;
-    const unsigned char *p;
+    const unsigned char *p = opt.strip_unused || opt.no_keep_memory ? NULL : object_names(s);
     int uses_memory;
+    if (p) {
+        s->data = p;
+        return;
+    }
     if (is_direct)
         object_room = room_at(s->slot->out->offset + (s->addr - s->slot->out->addr));
     /* Stabs that are merged have memory of their own. */
@@ -400,37 +433,36 @@ static const unsigned char *read_contents(const struct insec *s)
                                                                   object_contents(s);
     no_scratch |= uses_memory && size >= TOO_LARGE;
     object_room = OWN_ROOM;
-    if (!uses_scratch(size))
-        return p;
-    if (size > scratch.len)
-        buf_put(&scratch, NULL, size - scratch.len);
-    if (object_there)
-        memcpy(scratch.p, p, object_there < size ? object_there : size);
-    return object_there < size ? memcpy(xmalloc(size), scratch.p, size) : p;
+    if (uses_scratch(size)) {
+        if (size > scratch.len)
+            buf_put(&scratch, NULL, size - scratch.len);
+        if (object_there)
+            memcpy(scratch.p, p, object_there < size ? object_there : size);
+        if (object_there < size)
+            p = memcpy(xmalloc(size), scratch.p, size);
+    }
+    s->data = s->ncuts && !s->whole ? cut_out(s, p, size) : p;
 }
 
-/* Read what S holds and its relocations.  Those of a section that functions have been
-   left out of are known already. */
+/* Read the relocations of S.  Functions have been left out of them already. */
+static void read_relocs(struct insec *s)
+{
+    struct insec again = *s;
+    if (!opt.strip_unused) {
+        object_read_relocs(s);
+        return;
+    }
+    object_read_relocs(&again);
+    if (s->rel_index)
+        unused_update(s, again.rel, again.nrel);
+}
+
 static void read_section(struct insec *s)
 {
-    if (!s->obj || s->type == SHT_NOBITS || s->type == SHT_MIPS_REGINFO)
+    if (!is_read(s))
         return;
-    s->data = read_contents(s);
-    object_read_relocs(s);
-}
-
-/* What is left of S, which has been read, once it is relocated. */
-static unsigned char *relocated(struct insec *s)
-{
-    uint32_t size = s->size, full = s->is_cut ? s->full_size : size;
-    unsigned char *p = xmalloc(s->is_cut ? unused_room(s) : size);
-    memcpy(p, s->data, full);
-    s->size = full;
-    relocate(s, p, 0, 0);
-    s->size = size;
-    if (s->is_cut)
-        unused_cut(s, p);
-    return p;
+    read_contents(s);
+    read_relocs(s);
 }
 
 /* The last error of the system is ERROR_NUMBER, or stays if that is 0, for a part has been
@@ -488,21 +520,35 @@ static void write_section(struct insec *s)
     uint32_t offset = o->offset + (s->addr - o->addr);
     uint32_t size = s->type == SHT_NOBITS ? s->size : s->size - s->grown;
     unsigned char *p;
+    int is_negative, is_inside;
     /* The sections of overlays only have symbols. */
     if (s->type == SHT_DVP_OVERLAY || (s->type == SHT_NOBITS && !o->has_data) ||
         object_is_empty(s))
         return;
-    read_section(s);
-    if ((int32_t)size < 0) {
+    /* One that has lost more than it had is written from before its place. */
+    is_negative = (int32_t)size < 0 &&
+                  (opt.strip_unused ? (int32_t)(offset + size) <= (int32_t)contents_end :
+                                      !has_image() || (int32_t)(offset - contents_start + size) >=
+                                                          -MOST_BEFORE);
+    is_inside = !is_negative && fits(offset, s->type == SHT_MIPS_REGINFO ? s->size : size);
+    if (is_negative && !opt.strip_unused) {
         /* Nothing is written of it, but its relocations count. */
+        read_section(s);
         if (s->obj && s->type != SHT_NOBITS)
             relocate(s, (unsigned char *)s->data, 0, 0);
         seek_to(offset);
-        if (!fail_to_write(s, size) && !has_image() && s->obj && s->type != SHT_NOBITS)
+        fail_to_write(s, size);
+        return;
+    }
+    if ((int32_t)size < 0 && !has_image() && s->obj && s->type != SHT_NOBITS) {
+        seek_to(offset);
+        if (!fail_to_write(s, size))
             write_error(opt.no_keep_memory ? NO_ACCESS : 0);
         return;
     }
-    if (!fits(offset, s->type == SHT_MIPS_REGINFO ? s->size : size)) {
+    if (is_negative)
+        internal_error("The size of a section is less than 0");
+    if (!is_inside) {
         struct place at = object_place(s->obj, NULL, 0);
         if (!s->obj || s->type == SHT_NOBITS)
             internal_error("The contents of a section are outside the output file");
@@ -511,6 +557,10 @@ static void write_section(struct insec *s)
         error_at(at, 0, "...outputting contribution from \"%s\"", s->obj->name);
         internal_error("The contents of a section are outside the output file");
     }
+    if ((int32_t)size < 0)
+        internal_error("The size of a section is less than 0");
+    if (!opt.strip_unused)
+        read_section(s);
     p = is_lost(s, size) ? (unsigned char *)s->data : place(offset, s->size);
     if (s->type == SHT_NOBITS) {
         seek_to(offset);
@@ -525,25 +575,21 @@ static void write_section(struct insec *s)
         wrote(p, offset, s->size);
         return;
     }
-    if (s->is_cut) {
-        unsigned char *left = relocated(s);
-        memcpy(p, left, size);
-        free(left);
-        seek_to(offset);
-        wrote(p, offset, size);
-        return;
-    }
-    if (size && p != s->data)
-        memcpy(p, s->data, size);
-    if (s->obj) {
+    if (s->obj && !opt.strip_unused && opt.no_keep_memory && p != s->data) {
+        relocate_to(s, p, s->data, size);
+    } else {
+        if (size && p != s->data)
+            memcpy(p, s->data, size);
         /* Sections are put together in memory only if that is kept. */
-        if (!opt.no_keep_memory && offset <= file.len && p == file.p + offset)
-            relocate(s, p, offset, (uint32_t)file.len - offset - size);
-        else
-            relocate(s, p, 0, 0);
+        if (s->obj && !opt.strip_unused) {
+            if (offset <= file.len && p == file.p + offset)
+                relocate(s, p, offset, (uint32_t)file.len - offset - size);
+            else
+                relocate(s, p, 0, 0);
+        }
+        if (uses_scratch(size) && size <= scratch.len)
+            memcpy(scratch.p, p, size);
     }
-    if (uses_scratch(size) && size <= scratch.len)
-        memcpy(scratch.p, p, size);
     seek_to(offset);
     if (!fail_to_write(s, size))
         wrote(p, offset, size);
@@ -636,30 +682,74 @@ static void list_outsec(const struct outsec *o)
     list_slot(&o->rest);
 }
 
+/* Relocate S in memory, with the functions that it is left out of. */
+static void relocate_section(struct insec *s)
+{
+    uint32_t before = s->size, size = s->size - s->grown;
+    unsigned char *p;
+    size_t i;
+    if (s->type == SHT_DVP_OVERLAY)
+        return;
+    read_section(s);
+    if ((!s->nrel && !s->whole) || !s->data || s->type == SHT_NOBITS)
+        return;
+    for (i = 0; s->whole && i < s->ncuts; i++)
+        size += s->cuts[i].size;
+    /* Of one that has lost more than it had there is nothing. */
+    if ((int32_t)size < 0)
+        size = 0;
+    p = xmalloc((size_t)size + 1);
+    s->size = size + s->grown;
+    relocate_to(s, p, s->data, size);
+    s->size = before;
+    s->data = s->whole ? cut_out(s, p, size) : p;
+}
+
 static void write_placed(const struct object *obj)
 {
     size_t i;
-    for (i = 0; i < obj->nplaced; i++)
+    for (i = 0; i < obj->nplaced; i++) {
+        if (opt.strip_unused)
+            relocate_section(obj->placed[i]);
         write_section(obj->placed[i]);
+    }
 }
 
 /* Relocate the stabs of the section *STAB and merge them. */
 static void merge_stabs(struct insec **stab)
 {
-    struct insec *s = xmalloc(sizeof *s);
+    struct insec *s = xmalloc(sizeof *s), *t;
     unsigned char *p;
+    int placed, is_read;
     /* Those that the script takes are in the output twice. */
     *s = **stab;
+    placed = s->slot != NULL;
     s->slot = NULL;
     s->type = SHT_PROGBITS;
+    /* No function is left out of these, */
+    if (s->ncuts)
+        s->size = s->full_size;
+    s->ncuts = 0;
+    /* and the contents may have been relocated in their other place. */
+    is_read = !placed && s->data;
     *stab = s;
-    /* The places of its relocations count from its own start. */
-    s->addr = 0;
-    read_section(s);
+    s->addr = (uint32_t)stabs.len;
+    if (s->size >= TOO_LARGE)
+        fatal(0, "The stabs of %s do not fit in memory", s->obj->name);
+    if (!is_read)
+        read_contents(s);
     p = xmalloc((size_t)s->size + 1);
     if (s->size)
         memcpy(p, s->data, s->size);
-    relocate(s, p, 0, 0);
+    for (t = stabs_table(s, NULL); t; t = stabs_table(s, t)) {
+        t->slot = NULL;
+        t->type = s->type;
+        t->addr = s->addr;
+        t->data = s->data;
+        if (!placed || opt.no_keep_memory)
+            read_relocs(t);
+        relocate(t, p, 0, 0);
+    }
     stabs_merge(s, p);
     free(p);
 }
@@ -677,16 +767,11 @@ static void write_sections(void)
         if (item->out)
             list_outsec(item->out);
     for (i = 0; i < nobjects; i++) {
-        struct object *obj = objects[i], before = *obj;
-        write_placed(obj);
-        for (k = 0; stabs_kept() && k < obj->nstabs; k++)
-            merge_stabs(&obj->stabs[k]);
+        write_placed(objects[i]);
+        for (k = 0; stabs_kept() && k < objects[i]->nstabs; k++)
+            merge_stabs(&objects[i]->stabs[k]);
         if (with_mdebug)
-            mdebug_merge(obj);
-        /* The symbols that are read for relocations are not those of the output. */
-        obj->symtab = before.symtab;
-        obj->strtab = before.strtab;
-        obj->strsize = before.strsize;
+            mdebug_merge(objects[i]);
     }
     write_placed(&own);
 }
@@ -774,7 +859,7 @@ static void add_locals(struct object *obj)
             continue;
         if (object_section(obj, shndx)) {
             const struct insec *s = obj->secs[shndx];
-            if (!s->slot || value == 0xffffffff)
+            if (!s->slot)
                 continue;
             value += output_address(s);
             shndx = s->slot->out->index;
@@ -852,7 +937,6 @@ static void put_relocs(struct buf *b, const struct insec *s)
                 index = opt.strip_all || sym >= obj->nsyms ? 0 :
                         obj->locals[object_own_symbol(obj, sym)];
         }
-        /* Its place stays that before functions were left out. */
         buf_put32(b, output_address(s) + get_le32(r));
         buf_put32(b, index << 8 | (info & 0xff));
     }
@@ -913,13 +997,17 @@ static void find_stab_relocs(void)
 
 static void count_stab_relocs(void)
 {
+    struct insec *s, *t;
     size_t i, j, k;
     if (!has_stab_rels)
         return;
     for (i = 0; i < nobjects; i++)
-        for (j = 0; j < objects[i]->nstabs; j++)
-            for (k = 0; k < objects[i]->stabs[j]->nrel; k++)
-                nstab_rels += is_kept(objects[i]->stabs[j], k);
+        for (j = 0; j < objects[i]->nstabs; j++) {
+            s = objects[i]->stabs[j];
+            for (t = stabs_table(s, NULL); t; t = stabs_table(s, t))
+                for (k = 0; k < t->nrel; k++)
+                    nstab_rels += is_kept(t, k);
+        }
     stab_rels = append(NULL, stabs_kept() ? nstab_rels * REL_SIZE : 0, 4);
     stab_rels_end = file_end;
 }
@@ -927,12 +1015,16 @@ static void count_stab_relocs(void)
 static void write_stab_relocs(void)
 {
     struct buf b = {0};
+    struct insec *s, *t;
     size_t i, k;
     if (!nstab_rels || !stabs_kept())
         return;
     for (i = 0; i < nobjects; i++)
-        for (k = 0; k < objects[i]->nstabs; k++)
-            put_relocs(&b, objects[i]->stabs[k]);
+        for (k = 0; k < objects[i]->nstabs; k++) {
+            s = objects[i]->stabs[k];
+            for (t = stabs_table(s, NULL); t; t = stabs_table(s, t))
+                put_relocs(&b, t);
+        }
     memcpy(file.p + stab_rels, b.p, b.len);
     free(b.p);
 }
@@ -1003,15 +1095,13 @@ static void write_program_headers(void)
 /* The header of O. */
 static void outsec_header(const struct outsec *o)
 {
-    uint32_t flags = o->flags, link = 0, entsize = o->type == SHT_MIPS_REGINFO;
+    uint32_t flags = o->flags, entsize = o->type == SHT_MIPS_REGINFO;
     if (o->noload)
         flags &= ~(uint32_t)SHF_ALLOC;
     if (!o->size && o->type == SHT_NOBITS)
         flags |= SHF_ALLOC;
-    if (o->names)
-        link = o->names->index;
-    section_header(o->name, o->type, flags, o->addr, o->offset, o->size, link, 0, o->align,
-                   entsize);
+    section_header(o->name, o->type, flags, o->addr, o->offset, o->size,
+                   o->names ? o->names->index : 0, 0, o->align, entsize);
 }
 
 /* Place O in the file at END or behind.  Returns where it ends. */
@@ -1098,10 +1188,8 @@ void output_write(void)
     count_stab_relocs();
     if (with_mdebug)
         n += (unsigned)mdebug_count();
-    if (stabs_any()) {
+    if (stabs_any())
         n += 2 + has_stab_rels;
-        append_stabs();
-    }
     /* The end of the relocations of stabs that are left out is the size in the empty
        header. */
     if (has_stab_rels && !stabs_any())
@@ -1115,6 +1203,8 @@ void output_write(void)
                            outs[i]->nrel * REL_SIZE, opt.strip_all ? 0 : n + 1, outs[i]->index, 4,
                            REL_SIZE);
     }
+    if (stabs_any())
+        append_stabs();
     for (i = 0; with_mdebug && i < mdebug_count(); i++) {
         struct buf mdebug = {0};
         uint32_t offset = align_up(file_end, 4);

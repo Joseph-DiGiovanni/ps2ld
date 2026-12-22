@@ -1,7 +1,25 @@
-Unused functions :
+Unused objects :
 
-called in 0.o
-last in 0.o
+Strip 
+    8 last in 0.o[7]
+    8 unused in 0.o[5]
 
-Total 16 bytes can be saved by stripping 0 unused functions
+Up to a total of 16 bytes will be saved by stripping 2 unused objects.
+Some padding bytes will be left.
 
+================================================
+Objects that are referenced from objects that can not be stripped.
+------------------------------------------------------------------
+_start
+================================================
+Objects that have not been stripped and the object they reference.
+------------------------------------------------------------------
+
+--------
+0.o
+called (.text) 
+
+--------
+0.o
+_start (.text)  requires...
+    called

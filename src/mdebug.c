@@ -101,7 +101,9 @@ static int is_too_large(const struct object *obj)
     return get_le32(obj->headers + obj->mdebug_index * SHDR_SIZE + 20) >= TOO_LARGE;
 }
 
-void mdebug_read(struct object *obj)
+/* Read the section of OBJ unless it has been.  One that is too short for its header and
+   a file descriptor goes on in zeros. */
+static void read_section(struct object *obj)
 {
     const unsigned char *sh = obj->headers + obj->mdebug_index * SHDR_SIZE, *p;
     uint32_t size = get_le32(sh + 20);
@@ -304,7 +306,7 @@ static const struct insec *first_text(const struct object *obj)
 static unsigned moved_class(const char *name)
 {
     if (opt.warn_stabs)
-        warning(0, "Symbol %s was changed from scData to scText", name);
+        warning(0, "Symbol %s was changed from scData to scText\n", name);
     return SC_TEXT;
 }
 
@@ -313,7 +315,7 @@ static void warn_of_name(const struct object *obj, const char *name)
 {
     if (opt.warn_stabs && name && strcmp(name, "gcc2_compiled.") && strcmp(name, "__gnu_compiled_c") &&
         strcmp(name, "__gnu_compiled_cplusplus"))
-        warning(14, "Did not find %s in Elf sym table in file %s.", name, obj->name);
+        warning(14, "Did not find %s in Elf sym table in file %s.\n", name, obj->name);
 }
 
 /* Whether OBJ has several sections of storage class SC. */
@@ -361,7 +363,6 @@ static const struct insec *symbol_section(struct object *obj, unsigned st, unsig
     return NULL;
 }
 
-#define CORRUPT "Debug information is currupt"
 #define NO_CLASS "Storage class not found\n"
 
 void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
@@ -375,7 +376,7 @@ void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
     if (!obj->mdebug_index || !obj->mdebug_named)
         return;
     msg_place = *at;
-    mdebug_read(obj);
+    read_section(obj);
     msg_place = before;
     if (is_too_large(obj))
         return;
@@ -419,15 +420,16 @@ void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
     }
 }
 
-/* The address of the place OFFSET of S, which is for code if CODE.  One of code that is
-   left out or -1 is at -1, as is what is in another part. */
-static uint32_t place_value(const struct insec *s, uint32_t offset, int code)
+/* Whether the place OFFSET of S has no address: it is left out or in another part. */
+static int is_nowhere(const struct insec *s, uint32_t offset)
 {
-    uint32_t moved = code ? unused_moved(s->obj, offset) : offset;
-    if (!is_part(s) ||
-        (code && (moved == 0xffffffff || unused_is_cut(s->obj, offset))))
-        return 0xffffffff;
-    return s->addr + moved;
+    return !is_part(s) || unused_is_cut(s, offset);
+}
+
+/* The address of the place OFFSET of S, or -1 if it has none. */
+static uint32_t place_value(const struct insec *s, uint32_t offset)
+{
+    return is_nowhere(s, offset) ? 0xffffffff : s->addr + unused_moved(s, offset);
 }
 
 /* The information being merged.  It is changed on the way, which shows where tables
@@ -486,6 +488,7 @@ static void add_syms(struct object *obj, const unsigned char *f, uint32_t text)
         uint32_t index = bits >> 12;
         unsigned st = bits & 63, sc = bits >> 6 & 31;
         const char *name = string_at(&input, iss_base + iss);
+        const int is_file_name = index == STAB + N_SO || index == STAB + N_SOL;
         const struct insec *s;
         if (iss > get_le32(input.header + ss_table.count))
             fatal(0, CORRUPT);
@@ -495,14 +498,15 @@ static void add_syms(struct object *obj, const unsigned char *f, uint32_t text)
         if (index == STAB + N_FUN && st != ST_NIL)
             text_sec = s;
         if (st == ST_NIL && text_sec && (index == STAB + N_LBRAC || index == STAB + N_RBRAC))
-            value = unused_moved(text_sec->obj, value) + text_sec->addr - text;
+            value = unused_moved(text_sec, value) + text_sec->addr - text;
         /* The place of a file name in code stays, even at the start of what is gone, and
-           that of something of no or another storage class is not moved at all. */
-        if (s && sc == SC_TEXT && (index == STAB + N_SO || index == STAB + N_SOL))
-            value = s->addr + unused_moved(s->obj, value);
+           that of something of no or another storage class is not moved at all if only
+           functions are left out. */
+        if (s && is_file_name && (sc == SC_TEXT || opt.strip_data))
+            value = s->addr + unused_moved(s, value);
         else if (s)
-            value = (sc == SC_TEXT) != ((s->flags & SHF_EXECINSTR) != 0) ? s->addr + value :
-                                                            place_value(s, value, sc == SC_TEXT);
+            value = !opt.strip_data && (sc == SC_TEXT) != ((s->flags & SHF_EXECINSTR) != 0) ?
+                        s->addr + value : place_value(s, value);
         iss = strings_put(&into->ss, name);
         bits = (bits & ~(uint32_t)0x7c0) | sc << 6;
         change(&sym_table, i, 0, iss);
@@ -512,6 +516,16 @@ static void add_syms(struct object *obj, const unsigned char *f, uint32_t text)
         buf_put32(&into->syms, value);
         buf_put32(&into->syms, bits);
     }
+}
+
+/* The name of the procedure descriptor at P of the file descriptor F, whose symbols have
+   been added, or NULL if what is where its symbol should be does not name one. */
+static const char *procedure_name(const unsigned char *f, const unsigned char *p)
+{
+    unsigned char room[MAX_ENTRY];
+    uint32_t iss = get_le32(entry(&input, &sym_table, get_le32(f + FDR_ISYM_BASE) + get_le32(p + 4),
+                                  room));
+    return iss >= into->ss.buf.len ? NULL : string(into->ss.buf.p, (uint32_t)into->ss.buf.len, iss);
 }
 
 /* The number of the first procedure of the file descriptor F and how many it has, of which
@@ -524,16 +538,6 @@ static uint32_t first_procedure(const unsigned char *f)
 static uint32_t count_procedures(const unsigned char *f)
 {
     return get_le16(f + FDR_CPD) | (get_le32(f + FDR_BITS) >> 15 & 15) << 16;
-}
-
-/* The name of the procedure descriptor at P of the file descriptor F, whose symbols have
-   been added, or NULL if what is where its symbol should be does not name one. */
-static const char *procedure_name(const unsigned char *f, const unsigned char *p)
-{
-    unsigned char room[MAX_ENTRY];
-    uint32_t iss = get_le32(entry(&input, &sym_table, get_le32(f + FDR_ISYM_BASE) + get_le32(p + 4),
-                                  room));
-    return iss >= into->ss.buf.len ? NULL : string(into->ss.buf.p, (uint32_t)into->ss.buf.len, iss);
 }
 
 /* Add the procedures of the file descriptor F of OBJ, whose addresses count from the
@@ -550,12 +554,9 @@ static void add_procs(const struct object *obj, const unsigned char *f, const st
             warn_of_name(obj, name);
             s = text;
         }
-        if (s) {
-            put_le32(p, s->addr - text->addr +
-                     (!is_part(s) || unused_is_cut(s->obj, get_le32(p)) ?
-                          0xffffffff : unused_moved(s->obj, get_le32(p))));
-            change(&pdr_table, i, 0, get_le32(p));
-        }
+        put_le32(p, s->addr - text->addr +
+                 (is_nowhere(s, get_le32(p)) ? 0xffffffff : unused_moved(s, get_le32(p))));
+        change(&pdr_table, i, 0, get_le32(p));
     }
 }
 
@@ -620,82 +621,6 @@ static void add_file(struct object *obj, uint32_t k)
              part_size(&line_table, cb_line));
     put_le32(r + FDR_CB_SS, (uint32_t)into->ss.buf.len);
     buf_put(&into->fdrs, r, sizeof r);
-}
-
-/* The first section of OBJ that has the name of the storage class SC, or NULL. */
-static struct insec *section_of_class(const struct object *obj, unsigned sc)
-{
-    unsigned i;
-    for (i = 0; i < obj->nsecs && sc != SC_ABS; i++)
-        if (obj->secs[i] && section_class(obj->secs[i]->name) == sc)
-            return obj->secs[i];
-    return NULL;
-}
-
-/* Find the procedure that ends first among the symbols of the file descriptor F of V, which
-   is that of OBJ, from ISYM on and before END, which have signs.  The end is that of the
-   storage class of the procedure begun last, which counts only if there is a section of
-   that class. */
-static int find_procedure(const struct object *obj, const struct view *v,
-                          const unsigned char *f, uint32_t isym, uint32_t end,
-                          struct procedure *p)
-{
-    uint32_t base = get_le32(f + FDR_ISYM_BASE), i;
-    unsigned last = SC_NIL;
-    struct insec *sec;
-    p->name = NULL;
-    for (i = first_entry(v, &sym_table, base + isym) - base; i - isym < end - isym; i++) {
-        unsigned char room[MAX_ENTRY];
-        const unsigned char *s = entry(v, &sym_table, base + i, room);
-        uint32_t bits = get_le32(s + 8);
-        unsigned st = bits & 63, sc = bits >> 6 & 31;
-        if (is_outside(v, &sym_table, base + i))
-            break;
-        if (st == ST_PROC || st == ST_STATIC_PROC) {
-            last = sc;
-            sec = section_of_class(obj, sc);
-            if (!sec && sc != SC_NIL)
-                continue;
-            p->sec = sec;
-            p->name = string_at(v, get_le32(f + FDR_ISS_BASE) + get_le32(s));
-            p->start = get_le32(s + 4);
-        } else if (st == ST_END && sc == last) {
-            p->size = get_le32(s + 4);
-            return p->name != NULL;
-        }
-    }
-    return 0;
-}
-
-size_t mdebug_procedures(struct object *obj, struct procedure **all)
-{
-    size_t n = 0;
-    uint32_t k, i;
-    struct view v;
-    *all = NULL;
-    if (!obj->mdebug_index)
-        return 0;
-    mdebug_read(obj);
-    if (get_le16(obj->mdebug_all) != MAGIC || get_le16(obj->mdebug_all + 2) != ASSEMBLER_STAMP)
-        return 0;
-    v = view_of(obj);
-    for (k = 0; k < count_files(&v) && !is_outside(&v, &fdr_table, k); k++) {
-        unsigned char f_room[MAX_ENTRY], room[MAX_ENTRY];
-        const unsigned char *f = entry(&v, &fdr_table, k, f_room);
-        uint32_t first = first_procedure(f), many = count_procedures(f);
-        for (i = 0; i < many; i++) {
-            /* The symbols of each reach up to those of the next one. */
-            uint32_t isym = get_le32(entry(&v, &pdr_table, first + i, room) + 4);
-            uint32_t end = i + 1 < many ? get_le32(entry(&v, &pdr_table, first + i + 1, room) + 4) :
-                                          get_le32(f + FDR_CSYM);
-            struct procedure p;
-            if ((int32_t)isym >= (int32_t)end || !find_procedure(obj, &v, f, isym, end, &p))
-                continue;
-            *all = grow(*all, n, sizeof **all);
-            (*all)[n++] = p;
-        }
-    }
-    return n;
 }
 
 static void add_external(const char *name, uint32_t value, unsigned st, unsigned sc,
@@ -798,6 +723,13 @@ static void read_externals(struct object *obj)
     }
 }
 
+/* The storage class of what is in the slot T, by its output section or else by the slot. */
+static unsigned slot_class(const struct slot *t)
+{
+    unsigned sc = section_class(t->out->name);
+    return sc == SC_ABS && t->section ? section_class(t->section) : sc;
+}
+
 /* Whether Y is in a section of another part. */
 static int is_elsewhere(const struct symbol *y)
 {
@@ -808,12 +740,11 @@ static void add_symbol(const struct symbol *y)
 {
     /* What is in another part is as undefined, but its size is told. */
     const int is_other = is_elsewhere(y);
-    const struct outsec *o = y->kind == SYM_SECTION || y->kind == SYM_OUTSEC ?
-                             y->sec->slot->out : NULL;
     uint32_t file = y->debug_file;
     unsigned sc = y->kind == SYM_UNDEFINED || is_other ? SC_UNDEFINED :
                   y->kind == SYM_COMMON ? (y->small ? SC_SCOMMON : SC_COMMON) :
-                  o ? section_class(o->name) : SC_ABS;
+                  y->kind == SYM_SECTION || y->kind == SYM_OUTSEC ? slot_class(y->sec->slot) :
+                                                                    SC_ABS;
     if (file != 0xffff)
         file += into->first[y->obj->number - 1];
     add_external(y->name, y->kind == SYM_COMMON || is_other ? y->size : sym_address(y),
@@ -955,14 +886,6 @@ int mdebug_any(void)
     return 0;
 }
 
-/* Take a copy of the information of OBJ. */
-static void take_input(const struct object *obj)
-{
-    input = view_of(obj);
-    input_bytes = memcpy(xrealloc(input_bytes, (size_t)input.size + 1), input.p, input.size);
-    input.p = input_bytes;
-}
-
 /* Tell which sections of OBJ have none, but for stabs that are merged and the mark of
    the calling convention. */
 static void warn_of_classes(struct object *obj)
@@ -976,6 +899,14 @@ static void warn_of_classes(struct object *obj)
                        "Failed to find storage class for section %s in file %s",
                        obj->secs[i]->slot->out->name, obj->name);
         }
+}
+
+/* Take a copy of the information of OBJ. */
+static void take_input(const struct object *obj)
+{
+    input = view_of(obj);
+    input_bytes = memcpy(xrealloc(input_bytes, (size_t)input.size + 1), input.p, input.size);
+    input.p = input_bytes;
 }
 
 static void begin(void)
@@ -1006,7 +937,7 @@ void mdebug_merge(struct object *obj)
         warn_of_classes(obj);
         if (is_too_large(obj))
             fatal(0, "The debugging information of %s does not fit in memory", obj->name);
-        mdebug_read(obj);
+        read_section(obj);
         for (i = 0; i < nmerged; i++) {
             into = &merged[i];
             into->first[obj->number - 1] = count(&into->fdrs, &fdr_table);

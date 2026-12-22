@@ -66,6 +66,9 @@ int object_is_empty(const struct insec *s);
 extern size_t object_room;
 /* Read the contents of S, which is one of an object. */
 const unsigned char *object_contents(const struct insec *s);
+/* The contents of S if they are in memory as the names of the symbols or sections of its object,
+   or NULL. */
+const unsigned char *object_names(const struct insec *s);
 /* The strings in the section that S links to, of which there are SIZE bytes.  The contents
    of S itself are at P. */
 const char *object_linked_strings(const struct insec *s, const unsigned char *p, size_t *size);
@@ -80,6 +83,8 @@ unsigned object_table_symbol(const struct object *obj, unsigned sym);
 /* The number that the symbol SYM of a relocation has among those of OBJ that are in the output:
    those of a table that only relocations use have the numbers of the others. */
 unsigned object_own_symbol(const struct object *obj, unsigned sym);
+/* The number of those that its table has by the size its header gives them. */
+size_t object_count_relocs(const struct insec *s);
 /* Read the symbols of OBJ again, which are not kept with -no-keep-memory.  They are as they
    were unless something has been written over them. */
 void object_reread_symbols(struct object *obj);

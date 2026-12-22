@@ -57,6 +57,7 @@ struct symbol *sym_get(const char *name)
     s = xcalloc(1, sizeof *s);
     s->name = name;
     s->bind = STB_GLOBAL;
+    s->since = (unsigned)nobjects;
     h = str_hash(name) & (unsigned)(table_size - 1);
     s->hash_next = table[h];
     table[h] = s;
@@ -141,14 +142,14 @@ int sym_value(const char *name, struct value *r)
     const struct symbol *s = sym_find(name);
     if (!s || (s->kind == SYM_UNDEFINED && !s->listed))
         return 0;
-    r->v = sym_address(s) + s->mapped;
+    r->v = sym_address(s) - s->ahead;
     r->sec = (s->kind == SYM_SECTION || s->kind == SYM_OUTSEC) && s->sec->slot ? s->sec : NULL;
     return 1;
 }
 
 int sym_kept(const struct symbol *s)
 {
-    return !s->removed && !(s->kind == SYM_SECTION && s->value == 0xffffffff);
+    return !s->removed;
 }
 
 int sym_strong(const char *name, struct value *r)
@@ -244,7 +245,7 @@ static void define(struct symbol *s, struct object *obj, const unsigned char *p)
 static void add_common(struct symbol *s, struct object *obj, const unsigned char *p, int small)
 {
     uint32_t align = get_le32(p + 4), size = get_le32(p + 8);
-    if (size <= opt.gpsize)
+    if (obj->has_machine && size <= opt.gpsize)
         small = 1;
     if (!opt.relocatable || opt.force_common)
         layout_common_slot(obj, small)->has_small |= small;
@@ -313,7 +314,7 @@ void sym_add_object(struct object *obj)
             shndx == SHN_MIPS_SUNDEFINED)
             continue;
         obj->globals[i] = s;
-        if (shndx == SHN_COMMON || shndx == SHN_MIPS_SCOMMON) {
+        if (shndx == SHN_COMMON || (shndx == SHN_MIPS_SCOMMON && obj->has_machine)) {
             add_common(s, obj, p, shndx == SHN_MIPS_SCOMMON);
         } else if ((p[12] >> 4 != STB_GLOBAL && p[12] >> 4 != STB_WEAK) ||
                    (shndx != SHN_ABS && !object_section(obj, shndx))) {
