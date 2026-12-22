@@ -65,7 +65,7 @@ static int is_name(void)
 static void expect(int token, const char *what)
 {
     if (lex_token != token)
-        fatal("%s", what);
+        fatal(0, "%s", what);
     lex_next();
 }
 
@@ -110,7 +110,7 @@ static struct stmt *assignment(const char *name)
     if (op)
         s->expr = expr_binary(op, expr_symbol(name), s->expr);
     if (lex_token != ';' && lex_token != ',')
-        fatal("Syntax error in assignment");
+        fatal(0, "Syntax error in assignment");
     s->place = msg_place;
     lex_next();
     return s;
@@ -123,7 +123,7 @@ static struct stmt *provide(void)
     lex_next();
     expect('(', "Missing (");
     if (!is_name())
-        fatal("PROVIDE's operand must be a name");
+        fatal(0, "PROVIDE's operand must be a name");
     name = take_name();
     expect('=', "Missing =");
     s->provide = name;
@@ -131,7 +131,7 @@ static struct stmt *provide(void)
     s->place = msg_place;
     expect(')', "Expecting )");
     if (lex_token != ';' && lex_token != ',')
-        fatal("Syntax error in PROVIDE");
+        fatal(0, "Syntax error in PROVIDE");
     lex_next();
     return s;
 }
@@ -176,7 +176,7 @@ static const char *file_name(const char *command)
     lex_next();
     expect('(', "Missing (");
     if (!is_file_name())
-        fatal("%s operand must be a file name", command);
+        fatal(0, "%s operand must be a file name", command);
     s = take_name();
     expect(')', "Missing )");
     return s;
@@ -210,7 +210,7 @@ static void skip_comma(void)
         return;
     lex_next();
     if (lex_token == ')' || lex_token == ']' || lex_token == '}')
-        fatal("Missing item after comma");
+        fatal(0, "Missing item after comma");
 }
 
 /* A list of section patterns up to CLOSE.  The FILE is taken for each of
@@ -228,7 +228,7 @@ static void section_list(struct outsec *o, const char *file, int close, int keep
             expect('(', "Missing (");
         }
         if (!is_pattern())
-            fatal("Illegal item in file name list");
+            fatal(0, "Illegal item in file name list");
         if (take)
             input_file(file, 0, 0);
         section = take_pattern();
@@ -261,13 +261,13 @@ static void input_spec(struct outsec *o, int keep)
         if (lex_is("CONSTRUCTORS")) {
             /* There are none, whatever their order. */
             if (!keep)
-                fatal("SORT(CONSTRUCTORS) illegal as a KEEP operand");
+                fatal(0, "SORT(CONSTRUCTORS) illegal as a KEEP operand");
             lex_next();
             expect(')', "Missing )");
             return;
         }
         if (!is_pattern())
-            fatal("Illegal operand for SORT");
+            fatal(0, "Illegal operand for SORT");
         file = take_pattern();
         expect(')', "Missing )");
     } else {
@@ -281,7 +281,7 @@ static void input_spec(struct outsec *o, int keep)
             input_file(file, 0, 0);
         add_slot(o, file, "*", NULL, 0, keep);
     } else {
-        fatal("Expecting ( after file specification");
+        fatal(35, "Expecting ( after file specification");
     }
 }
 
@@ -328,20 +328,20 @@ static void section_stmt(struct outsec *o)
         lex_next();
         expect('(', "Missing (");
         if (!is_input_spec())
-            fatal("Syntax error in section specification");
+            fatal(0, "Syntax error in section specification");
         input_spec(o, 1);
         expect(')', "Missing )");
     } else if (lex_is("CREATE_OBJECT_SYMBOLS")) {
         lex_next();
     } else if (lex_is("CONSTRUCTORS")) {
-        fatal("CONSTRUCTORS not supported");
+        fatal(0, "CONSTRUCTORS not supported");
     } else if (is_name() && is_assignment(lex_peek())) {
         const char *name = take_name();
         add_stmt(o, assignment(name));
     } else if (is_input_spec()) {
         input_spec(o, 0);
     } else {
-        fatal("Syntax error in section specification");
+        fatal(0, "Syntax error in section specification");
     }
 }
 
@@ -357,11 +357,11 @@ static void memory_region(void)
     const struct region *r;
     lex_next();
     if (!is_name())
-        fatal("Expected memory spec after >");
+        fatal(0, "Expected memory spec after >");
     for (r = regions; r && strcmp(r->name, lex_text); r = r->next)
         ;
     if (!r)
-        fatal("%s is not a recognised memory region", lex_text);
+        fatal(0, "%s is not a recognised memory region", lex_text);
     lex_next();
 }
 
@@ -376,11 +376,11 @@ static void section_options(struct outsec *o, int in_overlay)
         struct phdr *p;
         lex_next();
         if (!is_name())
-            fatal("%s", in_overlay ? "Program header name expected" : "Expected name after :");
+            fatal(0, "%s", in_overlay ? "Program header name expected" : "Expected name after :");
         for (p = phdrs; p && strcmp(p->name, lex_text); p = p->next)
             ;
         if (!p)
-            fatal("%s is not a recognised program header", lex_text);
+            fatal(0, "%s is not a recognised program header", lex_text);
         lex_next();
         if (o) {
             o->has_phdr = 1;
@@ -400,7 +400,9 @@ static void section_options(struct outsec *o, int in_overlay)
 
 static void section_body(struct outsec *o, int in_overlay)
 {
-    expect('{', "Missing {");
+    if (lex_token != '{')
+        fatal(37, "Missing {");
+    lex_next();
     while (lex_token != '}')
         section_stmt(o);
     lex_next();
@@ -434,7 +436,7 @@ static void section_type(struct outsec *o)
         int type = begins_type();
         lex_next();
         if (!type)
-            fatal("ScriptError in section type");
+            fatal(0, "ScriptError in section type");
         if (lex_token != ')') {
             o->noload = 1;
             lex_next();
@@ -468,10 +470,10 @@ static struct expr *given_address(const char *section, int typed)
                      addresses[i].addr);
             msg_place.line = 0;
             if (typed)
-                fatal("Syntax error in expression");
+                fatal(42, "Syntax error in expression");
             e = expr_parse();
             if (lex_token != T_END)
-                fatal("Did not reach end of expression");
+                fatal(0, "Did not reach end of expression");
             lex_pop();
             return e;
         }
@@ -513,7 +515,7 @@ static void overlay(void)
     while (lex_token != '}') {
         struct outsec *o;
         if (!is_name())
-            fatal("Expected overlay section name");
+            fatal(0, "Expected overlay section name");
         o = new_outsec(take_name());
         add_item()->out = o;
         section_body(o, 1);
@@ -528,7 +530,7 @@ static void entry(void)
     lex_next();
     expect('(', "Missing (");
     if (!is_name())
-        fatal("Expecting name in ENTRY");
+        fatal(0, "Expecting name in ENTRY");
     opt.entry = lex_text;
     lex_next();
     expect(')', "Missing )");
@@ -552,7 +554,7 @@ static void sections(void)
             else
                 output_section(name);
         } else {
-            fatal("Syntax error");
+            fatal(41, "Syntax error");
         }
     }
     lex_next();
@@ -561,7 +563,7 @@ static void sections(void)
 static void memory_field(const char *const names[3], const char *what)
 {
     if (!lex_is(names[0]) && !lex_is(names[1]) && !lex_is(names[2]))
-        fatal("Expected %s", what);
+        fatal(0, "Expected %s", what);
     lex_next();
     expect('=', "Missing =");
     expr_parse_constant();
@@ -577,17 +579,17 @@ static void memory(void)
     do {
         struct region *r;
         if (!is_name())
-            fatal("Expected name for memory region");
+            fatal(0, "Expected name for memory region");
         for (r = regions; r; r = r->next)
             if (!strcmp(r->name, lex_text))
-                fatal("Memory region name replicated");
+                fatal(0, "Memory region name replicated");
         r = xcalloc(1, sizeof *r);
         r->name = take_name();
         r->next = regions;
         regions = r;
         if (lex_token == '(') {
             if (lex_skip("rwxailRWXAIL!") != ')')
-                fatal("Unknown attribute specified");
+                fatal(0, "Unknown attribute specified");
             lex_next();
             lex_next();
         }
@@ -609,10 +611,10 @@ static void program_header(void)
     struct phdr *p, **tail;
     size_t i;
     if (!is_name())
-        fatal("Expecting name in PHDRS list");
+        fatal(0, "Expecting name in PHDRS list");
     for (tail = &phdrs; *tail; tail = &(*tail)->next)
         if (!strcmp((*tail)->name, lex_text))
-            fatal("Phdr name replication");
+            fatal(0, "Phdr name replication");
     p = xcalloc(1, sizeof *p);
     p->name = take_name();
     p->place = msg_place;
@@ -639,7 +641,7 @@ static void program_header(void)
             p->flags = expr_parse_constant();
             expect(')', "Missing ) after FLAGS operand");
         } else {
-            fatal("Unknown PHDRS qualifier specified");
+            fatal(0, "Unknown PHDRS qualifier specified");
         }
     }
     lex_next();
@@ -665,14 +667,14 @@ static void file_list(const char *command, int is_group)
         if (lex_token == '-') {
             /* -lNAME */
             if (!lex_next_behind('l') || lex_quoted || !is_file_name())
-                fatal("Illegal item in %s list", command);
+                fatal(0, "Illegal item in %s list", command);
             input_library(lex_text);
             lex_next();
         } else if (is_file_name()) {
             input_file(lex_text, 1, is_group);
             lex_next();
         } else {
-            fatal("Illegal item in %s list", command);
+            fatal(0, "Illegal item in %s list", command);
         }
         skip_comma();
     }
@@ -687,7 +689,7 @@ static void extern_symbols(void)
     expect('(', "Missing (");
     while (lex_token != ')') {
         if (!is_name())
-            fatal("EXTERN operands must be names");
+            fatal(0, "EXTERN operands must be names");
         /* The symbol is all that follows the name to the end of the script. */
         sym_require(xstrdup(lex_rest()));
         lex_next();
@@ -702,9 +704,9 @@ static void no_cross_references(void)
     expect('(', "Missing (");
     while (lex_token != ')') {
         if (!is_name())
-            fatal("NOCROSSREFS operands must be names");
+            fatal(0, "NOCROSSREFS operands must be names");
         if (!layout_find(lex_text))
-            fatal("Unknown section specified in NOCROSSREFS list");
+            fatal(0, "Unknown section specified in NOCROSSREFS list");
         lex_next();
         skip_comma();
     }
@@ -718,10 +720,10 @@ static void include(void)
     unsigned char *text;
     lex_next();
     if (!is_file_name())
-        fatal("ProcessInclude file name expected");
+        fatal(0, "ProcessInclude file name expected");
     text = input_find(lex_text, &path, &size);
     if (!text)
-        fatal("Could not open include file");
+        fatal(0, "Could not open include file");
     lex_next();
     lex_push(path, file_text(text));
     script_commands();
@@ -738,7 +740,7 @@ static void script_commands(void)
     while (lex_token != T_END) {
         for (i = 0; i < ARRAY_SIZE(unsupported); i++)
             if (lex_is(unsupported[i]))
-                fatal("%s not supported", unsupported[i]);
+                fatal(0, "%s not supported", unsupported[i]);
         if (lex_token == ';') {
             lex_next();
         } else if (lex_is("SECTIONS")) {
@@ -781,10 +783,10 @@ static void script_commands(void)
         } else if (is_name()) {
             const char *name = take_name();
             if (!is_assignment(lex_token))
-                fatal("Expecting assignment operator");
+                fatal(0, "Expecting assignment operator");
             add_item()->assign = assignment(name);
         } else {
-            fatal("Syntax error");
+            fatal(41, "Syntax error");
         }
     }
 }

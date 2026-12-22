@@ -1,5 +1,6 @@
 status 0
-Command line : Error : Could not make reference to local symbol first
-Command line : Error : Could not make reference to local symbol second
-Command line : Error : Reference to undefined section number 0x4 in file 0.o
-Command line : Error : Reference to undefined section number 0x4 in file 0.o
+ps2ld 2.3.7.513 @ ps2ld
+Command line : error: Could not make reference to local symbol first
+Command line : error: Could not make reference to local symbol second
+Command line : error: L0049:Reference to undefined section number 0x4 in file 0.o
+Command line : error: L0049:Reference to undefined section number 0x4 in file 0.o

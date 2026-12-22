@@ -353,7 +353,7 @@ static void no_value(struct place at)
 static void check_values(void)
 {
     if (failed.file)
-        fatal("Could not evaluate expression at %s(%d)", failed.file, failed.line);
+        fatal_at(failed, 0, "Could not evaluate expression.");
 }
 
 /* The value of E, or OTHER if it has none. */
@@ -512,7 +512,7 @@ void layout_run(void)
             }
         }
         if (changed && (++passes == MAX_PASSES || trace == seen))
-            fatal("The addresses of the sections depend on each other");
+            fatal(0, "The addresses of the sections depend on each other");
         if (passes == next) {
             seen = trace;
             next *= 2;

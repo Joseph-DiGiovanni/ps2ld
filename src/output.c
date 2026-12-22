@@ -277,6 +277,7 @@ static unsigned char *relocated(struct insec *s, uint32_t *left)
 /* Write what S holds to its place in the file. */
 static void write_section(struct insec *s)
 {
+    struct place at;
     const struct outsec *o = s->slot->out;
     uint32_t offset = o->offset + (s->addr - o->addr), size = s->size - s->grown, left;
     /* The sections of overlays only have symbols. */
@@ -287,6 +288,12 @@ static void write_section(struct insec *s)
         /* For its messages. */
         if (s->nrel && size <= MAX_OFFSET)
             free(relocated(s, &left));
+        at = object_place(s->obj, s, 0);
+        if (!s->obj)
+            internal_error("The contents of a section are outside the output file");
+        error_at(at, 34, "Error while outputting section \"%s\"",
+                 s->slot->section ? s->slot->section : "<default>");
+        error_at(at, 0, "...outputting contribution from \"%s\"", s->obj->name);
         internal_error("The contents of a section are outside the output file");
     }
     if (s->type == SHT_NOBITS) {
@@ -531,7 +538,7 @@ void output_retain(const char *path)
     char *p, *next;
     unsigned char *data = read_file(path, &size);
     if (!data)
-        fatal("Could not open retained symbols file %s", path);
+        fatal(0, "Could not open retained symbols file %s", path);
     strings_put(&retained, "");
     for (p = file_text(data); *p; p = next) {
         char *end = p;
@@ -868,16 +875,16 @@ void output_write(void)
     if (layout_overlays)
         n += 2;
     if (end > MAX_FILE && !opt.no_keep_memory)
-        fatal(TOO_LARGE);
+        fatal(0, TOO_LARGE);
     if (opt.trace)
         trace_symbols();
     if (opt.entry && !strcmp(opt.entry, "."))
         entry.v = layout_end;
     else if (opt.entry && !sym_strong(opt.entry, &entry) && !opt.relocatable)
-        error("Entry point label %s not defined", opt.entry);
+        error(33, "Entry point label %s not defined", opt.entry);
     output = create_file(opt.output, "wb");
     if (!output)
-        fatal("Could not open output file %s", opt.output);
+        fatal(55, "Could not open output file %s", opt.output);
     /* The headers are there even if the contents end before them. */
     headers_end = position = EHDR_SIZE + (uint32_t)nsegments * PHDR_SIZE;
     buf_put(&file, NULL, max_of(end > MAX_FILE ? 0 : end, position));
@@ -890,7 +897,7 @@ void output_write(void)
     if (end > MAX_OFFSET)
         file_end = position;
     else if (end > MAX_FILE)
-        fatal(TOO_LARGE);
+        fatal(0, TOO_LARGE);
     for (i = 0; i < nouts; i++)
         if (outs[i]->has_rels) {
             outs[i]->nrel = count_relocs(outs[i]);
@@ -957,5 +964,5 @@ void output_write(void)
     finished = !fclose(output);
     output = NULL;
     if (!finished)
-        fatal("Error writing to file %s", opt.output);
+        fatal(0, "Error writing to file %s", opt.output);
 }

@@ -1,2 +1,3 @@
 status 0
-Command line : Error : Reference to undefined symbol u in file 0.o (total of 2 references)
+ps2ld 2.3.7.513 @ ps2ld
+x.c(1) : error: Reference to undefined symbol u in file 0.o (total of 2 references)

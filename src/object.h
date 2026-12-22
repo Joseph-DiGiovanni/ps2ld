@@ -83,7 +83,7 @@ unsigned object_own_symbol(const struct object *obj, unsigned sym);
 void object_reread_symbols(struct object *obj);
 /* The place in the source of the byte OFFSET of section SEC of OBJ, for
    messages. */
-struct place object_place(const struct object *obj, const struct insec *sec, uint32_t offset);
+struct place object_place(struct object *obj, const struct insec *sec, uint32_t offset);
 
 /* The full path of PATH. */
 char *full_path(const char *path);

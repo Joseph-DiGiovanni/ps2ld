@@ -126,6 +126,7 @@ struct object {
     const unsigned char *mdebug_all;    /* all of that, once it has been read */
     const unsigned char *externals, *external_names;
     uint32_t nexternals;
+    int mdebug_named;               /* its name is that of such a section, too */
 };
 
 extern struct object **objects;

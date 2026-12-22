@@ -1,2 +1,9 @@
 status 0
-Command line : Error : gp relative patch value out of range for symbol q in file 0.o
+ps2ld 2.3.7.513 @ ps2ld
+x.c(1) : error: gp relative patch value out of range for symbol q in file 0.o
+x.c(1) : error: ... gp set to 0x00200000
+
+x.c(1) : error: ... address being referenced 0x0010000c
+
+x.c(1) : error: ... offset -1048564 (0xfff0000c)
+

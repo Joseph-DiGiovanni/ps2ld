@@ -187,7 +187,7 @@ void lex_next(void)
     } else if (c == '"') {
         size_t n = strcspn(at + 1, "\"\n");
         if (at[n + 1] != '"')
-            fatal("Unmatched quote");
+            fatal(0, "Unmatched quote");
         take_text(T_NAME, at + 1, at + 1 + n);
         lex_quoted = 1;
         at += n + 2;

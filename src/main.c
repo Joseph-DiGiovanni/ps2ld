@@ -27,13 +27,13 @@ static int in_group;
 
 static void usage(void)
 {
-    printf("ps2ld version " VERSION "\n");
+    printf("ps2ld version " VERSION " @ %s\n", msg_program);
     printf("\nUsage : ps2ld [options] <files>\n");
 }
 
 static void print_version(void)
 {
-    printf("Version " VERSION "\n");
+    printf("Version " VERSION " @ %s\n", msg_program);
 }
 
 /* What an option does. */
@@ -191,7 +191,7 @@ static void read_script(const char *path)
     char *found;
     unsigned char *text = input_find(path, &found, &size);
     if (!text)
-        fatal("Could not find script file %s", path);
+        fatal(31, "Could not find script file %s", path);
     opt.whole_archive = 0;
     script_read(found, file_text(text));
     opt.whole_archive = whole;
@@ -202,7 +202,7 @@ static uint32_t gpsize(const char *name, const char *operand)
 {
     uint32_t n = 0;
     if (*operand < '0' || *operand > '9')
-        fatal("Illegal operand for option %s", name);
+        fatal(0, "Illegal operand for option %s", name);
     for (; *operand >= '0' && *operand <= '9'; operand++)
         n = n * 10 + (uint32_t)(*operand - '0');
     return n;
@@ -214,7 +214,7 @@ static void apply(const struct option *o, const char *arg, const char *operand)
     case IGNORE:
         break;
     case NOT_IMPLEMENTED:
-        fatal("Option %s not implemented", arg);
+        fatal(0, "Option %s not implemented", arg);
     case SET:
         *o->flag = 1;
         break;
@@ -292,10 +292,10 @@ static void read_options(int argc, char **argv)
         }
         o = find_option(arg, &operand);
         if (!o)
-            fatal("Unrecognised option %s", arg);
+            fatal(0, "Unrecognised option %s", arg);
         if (o->form != FLAG && !operand) {
             if (++i == argc)
-                fatal("Missing operand for option %s", arg);
+                fatal(0, "Missing operand for option %s", arg);
             operand = argv[i];
         }
         apply(o, arg, operand);
@@ -304,6 +304,7 @@ static void read_options(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    msg_program = argv[0];
     setvbuf(stderr, NULL, _IOFBF, BUFSIZ);
     opt.gpsize = 8;
     atexit(output_discard);
@@ -313,7 +314,7 @@ int main(int argc, char **argv)
     if (!script_seen)
         script_read_default();
     if (!input_any()) {
-        printf("No input files\n");
+        error(38, "No input files");
         return 1;
     }
     input_read_all();

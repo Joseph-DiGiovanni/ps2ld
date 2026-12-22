@@ -41,4 +41,9 @@ struct procedure {
 /* List the procedures of OBJ in *ALL, which is to be freed.  Returns how many there are. */
 size_t mdebug_procedures(struct object *obj, struct procedure **all);
 
+/* Find the source line of OFFSET in the section SEC of OBJ.  *AT is
+   left alone if OBJ has no such information. */
+void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
+                 struct place *at);
+
 #endif

@@ -199,7 +199,7 @@ static void check(const struct insec *s, size_t i)
     shndx = get_le16(p + 14);
     if ((p[12] >> 4 == STB_LOCAL && object_section(s->obj, shndx)) || !refers(s, i))
         return;
-    error("Could not make reference to %s symbol %s", p[12] >> 4 == STB_LOCAL ? "local" : "global",
+    error(0, "Could not make reference to %s symbol %s", p[12] >> 4 == STB_LOCAL ? "local" : "global",
           object_string(s->obj, get_le32(p)));
 }
 
@@ -276,7 +276,7 @@ static void write_report(void)
 {
     FILE *out = fopen(REPORT, "wb");
     if (!out)
-        fatal("Could not open file %s", REPORT);
+        fatal(0, "Could not open file %s", REPORT);
     report(out);
     fclose(out);
 }
@@ -384,7 +384,7 @@ static void cut_section(struct insec *s)
     s->full_size = s->size;
     /* What is left has 32 bits. */
     if ((int32_t)left > (int64_t)unused_room(s))
-        fatal("The functions of %s do not fit in its code", s->obj->name);
+        fatal(0, "The functions of %s do not fit in its code", s->obj->name);
     s->size = (uint32_t)left;
 }
 

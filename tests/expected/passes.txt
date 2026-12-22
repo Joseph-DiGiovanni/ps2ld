@@ -1,4 +1,5 @@
 status 0
-Command line : Error : Assertion failure : pass
-Command line : Error : Assertion failure : pass
-Command line : Error : Assertion failure : pass
+ps2ld 2.3.7.513 @ ps2ld
+Command line : error: Assertion failure : pass
+Command line : error: Assertion failure : pass
+Command line : error: Assertion failure : pass

@@ -223,9 +223,26 @@ const char *object_next_section_name(const struct object *obj, const char *name)
     return offset < obj->secnames_size ? obj->secnames + offset : no_name;
 }
 
+struct place object_place(struct object *obj, const struct insec *sec, uint32_t offset)
+{
+    struct place at = {obj ? "Unknown Source File" : "Unknown source file", 1};
+    unsigned i;
+    if (!obj)
+        return at;
+    for (i = 0; i < obj->nused; i++) {
+        const unsigned char *p = obj->symtab + i * SYM_SIZE;
+        if ((p[12] & 15) == STT_FILE) {
+            at.file = object_string(obj, get_le32(p));
+            break;
+        }
+    }
+    mdebug_place(obj, sec, offset, &at);
+    return at;
+}
+
 void object_read_error(const struct object *obj)
 {
-    fatal("Error reading from file %s", obj->path);
+    fatal(0, "Error reading from file %s", obj->path);
 }
 
 void object_rewind(struct object *obj)
@@ -805,6 +822,7 @@ static void read_tables(struct object *obj)
         if (get_le32(s + 4) != SHT_MIPS_DEBUG)
             continue;
         obj->mdebug_index = i;
+        obj->mdebug_named = !strcmp(object_section_name(obj, i), ".mdebug");
         /* What it tells about symbols does not count without a table of them. */
         if (opt.strip_all || opt.strip_debug || !obj->symtab_index)
             continue;
@@ -888,7 +906,7 @@ void input_own(const char *name, const unsigned char *data, size_t size)
 
 NORETURN static void archive_error(const struct archive *a)
 {
-    fatal("Error reading from file %s", a->path);
+    fatal(0, "Error reading from file %s", a->path);
 }
 
 /* The header of the member at OFFSET, or NULL if that is behind the end of the
@@ -945,7 +963,7 @@ static void read_index(struct archive *a)
     const char *h = find_member(a, "/ ");
     size_t n;
     if (!h)
-        fatal("Could not find symbol table in library %s", a->path);
+        fatal(0, "Could not find symbol table in library %s", a->path);
     n = member_size(h);
     a->index = (const unsigned char *)h + AR_HEADER + 4;
     if (n < 4)
@@ -963,7 +981,7 @@ static void read_long_names(struct archive *a)
 {
     const char *h = find_member(a, "//");
     if (!h)
-        fatal("Could not find required string table in library %s", a->path);
+        fatal(54, "Could not find required string table in library %s", a->path);
     a->long_names = h + AR_HEADER;
     a->long_names_size = member_size(h);
 }
@@ -1247,7 +1265,7 @@ static unsigned char *open_file(const char *path, char **found, size_t *size)
 {
     unsigned char *data = input_find(path, found, size);
     if (!data)
-        fatal("Could not open file %s", path);
+        fatal(32, "Could not open file \"%s\"", path);
     return data;
 }
 

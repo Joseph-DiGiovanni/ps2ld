@@ -168,12 +168,37 @@ void sym_assign(struct symbol *s)
     s->type = STT_OBJECT;
 }
 
-static void multiply_defined(const struct symbol *s, const struct object *obj,
+/* The place in the source of the definition of S.  Another one of its name before it in the
+   same section counts instead unless that is weak or of an odd binding. */
+static struct place first_place(const struct symbol *s)
+{
+    struct object *obj = s->kind == SYM_ABSOLUTE ? NULL : s->obj;
+    uint32_t value = s->value;
+    unsigned i;
+    for (i = 1; obj && s->sec && i < obj->nsyms; i++) {
+        const unsigned char *p = obj->symtab + i * SYM_SIZE;
+        if (object_section(obj, get_le16(p + 14)) == s->sec && p[12] >> 4 <= STB_GLOBAL &&
+            !strcmp(object_string(obj, get_le32(p)), s->name)) {
+            value = get_le32(p + 4);
+            break;
+        }
+    }
+    return object_place(obj, s->sec, value);
+}
+
+static void multiply_defined(const struct symbol *s, struct object *obj,
                              const unsigned char *p)
 {
-    (void)obj;
-    (void)p;
-    warning("Symbol '%s' multiply defined", s->name);
+    unsigned shndx = get_le16(p + 14);
+    const struct insec *sec = shndx < obj->nsecs ? obj->secs[shndx] : NULL;
+    uint32_t value = get_le32(p + 4);
+    struct place first = first_place(s);
+    warning_at(object_place(obj, sec, value), 19, "Symbol '%s' multiply defined.", s->name);
+    if (s->script)
+        warning_at(first, 0, "...First in assignment in script");
+    else
+        warning_at(first, 0, "...First in %s", s->obj->name);
+    warning_at(object_place(obj, sec, value), 0, "...and now in %s.", obj->name);
 }
 
 /* A definition of S in OBJ: the symbol at P of its symbol table. */
@@ -182,7 +207,7 @@ static void define(struct symbol *s, struct object *obj, const unsigned char *p)
     unsigned shndx = get_le16(p + 14);
     struct insec *sec = object_section(obj, shndx);
     if (opt.warn_common && s->kind == SYM_COMMON)
-        warning("Common symbol %s is defined in %s", s->name, s->obj->path);
+        warning(0, "Common symbol %s is defined in %s", s->name, s->obj->path);
     list_symbol(s);
     s->bind = p[12] >> 4;
     s->type = p[12] & 15;
@@ -207,8 +232,10 @@ static void add_common(struct symbol *s, struct object *obj, const unsigned char
         layout_common_slot(obj, small);
     if (s->kind != SYM_UNDEFINED && s->kind != SYM_COMMON)
         return;
-    if (opt.warn_common && s->kind == SYM_COMMON)
-        warning("Common symbol %s is redefined in %s", s->name, s->obj->path);
+    if (opt.warn_common && s->kind == SYM_COMMON) {
+        warning_at(object_place(obj, 0, 0), 20, "Common symbol %s is multiply defined", s->name);
+        warning_at(object_place(s->obj, 0, 0), 0, "...First defined in %s", s->obj->name);
+    }
     if (s->kind == SYM_COMMON && size < s->size)
         return;
     list_symbol(s);

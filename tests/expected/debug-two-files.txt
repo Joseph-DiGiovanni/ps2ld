@@ -1,0 +1,10 @@
+status 0
+ps2ld 2.3.7.513 @ ps2ld
+lines.c(3) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(4) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(5) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(5) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(6) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(6) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(6) : error: L0039:Reference to undefined symbol u in file 0.o
+lines.c(6) : error: L0039:Reference to undefined symbol u in file 0.o

@@ -326,6 +326,31 @@ CHAINED = obj([Sec('.data', 'd', bytes(8), relocs=[(0, 2, '.sec:.data')]),
               [START, ('q', '.data', 4, 4, 1, 1)])
 CHAINED = header(CHAINED, '.rel.data', LINK, section(CHAINED, '.rel.text'))
 
+FILES = 76
+
+
+def two_files(data, n):
+    """DATA with a second file in its debugging information: the first one has N symbols."""
+    at, new = place(data, '.mdebug'), len(data)
+    out = bytearray(data[at:])
+    size, = struct.unpack_from('<I', data, struct.unpack_from('<I', data, 32)[0] +
+                               40 * section(data, '.mdebug') + 4 * SIZE)
+    out = out[:size]
+    for i in range(12, 96, 8):
+        v, = struct.unpack_from('<I', out, i)
+        struct.pack_into('<I', out, i, v and v - at + new)
+    file = out[struct.unpack_from('<I', out, FILES)[0] - new:][:72]
+    second = bytearray(file)
+    struct.pack_into('<II', second, 16, n, struct.unpack_from('<I', file, 20)[0] - n)
+    struct.pack_into('<I', file, 20, n)
+    struct.pack_into('<II', out, 72, 2, new + size)
+    return header(header(data, '.mdebug', OFFSET, new), '.mdebug', SIZE, size + 144) + out + file + second
+
+
+LINES = debug_obj([Sec('.text', 't', bytes(32), relocs=[(n, 2, 'u') for n in range(0, 32, 4)])],
+                  [START, ('u', 'UND', 0, 0, 1, 0)], [('_start', 0, 8, 0), ('next', 8, 24, 0)],
+                  [(0, 3), (4, 4), (8, 5), (16, 6), (24, 7)], 'lines.c')
+
 
 def wanting(name, binding, *wanted):
     """An object with debugging information of the function NAME, which refers to WANTED."""
@@ -476,6 +501,7 @@ CASES = [
     ('relocations-linked-to-relocations', [CHAINED], None, ['-r']),
     ('report-linked-relocations', [CHAINED], script('.data : { *(.data) }'),
      ['-report-unused', '-noinhibit-exec']),
+    ('debug-two-files', [two_files(LINES, 4)], script(''), ['-noinhibit-exec']),
     ('relocatable-weak-first', [wanting('a', 2, 'one', 'two'), wanting('b', 1, 'two', 'one')], None,
      ['-r']),
 ]

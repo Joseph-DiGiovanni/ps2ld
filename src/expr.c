@@ -85,27 +85,27 @@ static struct expr *function(const struct function *f)
     struct expr *e = node(f->op, NULL, NULL);
     lex_next();
     if (lex_token != '(')
-        fatal("Missing (");
+        fatal(0, "Missing (");
     lex_next();
     if (f->kind == OF_NAME) {
         if (lex_token != T_NAME || (!lex_quoted && script_keyword(lex_text)))
-            fatal("Operand must be a name");
+            fatal(0, "Operand must be a name");
         e->name = lex_text;
         lex_next();
         if (lex_token != ')')
-            fatal("Missing )");
+            fatal(0, "Missing )");
     } else {
         e->a = expr_parse();
         if (f->kind == OF_TWO || f->kind == OF_TEXT) {
             if (lex_token != ',')
-                fatal("Missing comma between operands");
+                fatal(0, "Missing comma between operands");
             lex_next();
             e->b = expr_parse();
             if (f->kind == OF_TEXT && e->b->op != OP_SYMBOL)
-                fatal("Second operand of ASSERT must be a name");
+                fatal(0, "Second operand of ASSERT must be a name");
         }
         if (lex_token != ')')
-            fatal("Missing ) after operand");
+            fatal(0, "Missing ) after operand");
     }
     lex_next();
     return e;
@@ -124,7 +124,7 @@ static struct expr *primary(void)
         lex_next();
         e = expr_parse();
         if (lex_token != ')')
-            fatal("Unmatched ( in expression");
+            fatal(0, "Unmatched ( in expression");
         lex_next();
         return e;
     case '-':
@@ -155,7 +155,7 @@ static struct expr *primary(void)
         lex_next();
         return e;
     }
-    fatal("Syntax error in expression");
+    fatal(42, "Syntax error in expression");
 }
 
 /* The binary operators, from the loosest level to the tightest. */
@@ -210,7 +210,7 @@ struct expr *expr_parse(void)
         lex_next();
         e = node('?', e, binary(0));
         if (lex_token != ':')
-            fatal("Expecting : in selection operator");
+            fatal(0, "Expecting : in selection operator");
         lex_next();
         e->c = binary(0);
     }
@@ -230,7 +230,7 @@ uint32_t expr_parse_constant(void)
         return v.v;
     /* A number is an error behind any of them, which comes first behind a comparison. */
     if (!is_comparison(e->op) || lex_token != T_NUMBER)
-        fatal("Could not evaluate expression as a constant");
+        fatal(0, "Could not evaluate expression as a constant");
     return 0;
 }
 
@@ -344,7 +344,7 @@ int expr_eval(const struct expr *e, uint32_t dot, struct outsec *out, struct val
             return 0;
         /* That of a comparison may have nothing to choose from. */
         if (!e->b)
-            fatal("Could not evaluate expression");
+            fatal(0, "Could not evaluate expression.");
         if (!x.v && !e->c)
             return 0;
         return expr_eval(x.v ? e->b : e->c, dot, out, r);
@@ -363,7 +363,7 @@ int expr_eval(const struct expr *e, uint32_t dot, struct outsec *out, struct val
         return 1;
     case OP_ASSERT:
         if (!x.v)
-            error("Assertion failure : %s", e->b->name);
+            error(0, "Assertion failure : %s", e->b->name);
         *r = x;
         return 1;
     case OP_NEXT:

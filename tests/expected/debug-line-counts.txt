@@ -1,4 +1,11 @@
 status 0
-Command line : Warning : Symbol '_start' multiply defined
-Command line : Warning : Symbol 'unused' multiply defined
-Command line : Warning : Symbol 'used' multiply defined
+ps2ld 2.3.7.513 @ ps2ld
+debug.c(3) : warning: L0019:Symbol '_start' multiply defined.
+debug.c(3) : warning: ...First in 0.o
+debug.c(3) : warning: ...and now in 1.o.
+debug.c(7) : warning: L0019:Symbol 'unused' multiply defined.
+debug.c(7) : warning: ...First in 0.o
+debug.c(7) : warning: ...and now in 1.o.
+debug.c(11) : warning: L0019:Symbol 'used' multiply defined.
+debug.c(11) : warning: ...First in 0.o
+debug.c(11) : warning: ...and now in 1.o.

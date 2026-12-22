@@ -94,7 +94,7 @@ void map_write(void)
 {
     FILE *f = create_file(opt.map, "wb");
     if (!f)
-        fatal("Could not open map file %s", opt.map);
+        fatal(0, "Could not open map file %s", opt.map);
     write_map(f);
     fclose(f);
     object_overwrite(opt.map, NULL);

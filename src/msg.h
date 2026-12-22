@@ -9,7 +9,7 @@
 #include <stdio.h>
 
 /* The version whose links are reproduced. */
-#define VERSION "1.0.0.292"
+#define VERSION "2.3.7.513"
 
 #ifdef __GNUC__
 #define NORETURN __attribute__((noreturn))
@@ -30,10 +30,19 @@ struct place {
    line.  Messages are about it unless they are given another. */
 extern struct place msg_place;
 
-void warning(const char *fmt, ...);
-void error(const char *fmt, ...);
+/* The program's path, for the line that comes before the first message. */
+extern const char *msg_program;
+/* Print that line to F. */
+void msg_banner(FILE *f);
+
+/* CODE is the number of the message, or 0 for one that has none. */
+void warning(int code, const char *fmt, ...);
+void error(int code, const char *fmt, ...);
 /* An error that ends the program. */
-NORETURN void fatal(const char *fmt, ...);
+NORETURN void fatal(int code, const char *fmt, ...);
+void warning_at(struct place at, int code, const char *fmt, ...);
+void error_at(struct place at, int code, const char *fmt, ...);
+NORETURN void fatal_at(struct place at, int code, const char *fmt, ...);
 
 /* A link that cannot be carried out. */
 NORETURN void internal_error(const char *text);

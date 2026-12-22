@@ -15,7 +15,7 @@
 #include "util.h"
 
 /* What messages call OBJ. */
-#define FILE_NAME(obj) ((obj)->path)
+#define FILE_NAME(obj) ((obj)->name)
 
 /* The global pointer. */
 static int find_gp(uint32_t *gp)
@@ -49,6 +49,12 @@ static const struct object *cut_object(const struct insec *s, const struct objec
     return obj->is_cut && (!s->obj || s->flags & SHF_EXECINSTR) ? obj : NULL;
 }
 
+/* The place in the source that the relocation I of S is for. */
+static struct place rel_place(const struct insec *s, size_t i)
+{
+    return object_place(s->obj, s, get_le32(s->rel + i * REL_SIZE));
+}
+
 /* The entry I of the symbols of OBJ before functions were left out. */
 static const unsigned char *given_entry(const struct object *obj, unsigned i)
 {
@@ -56,10 +62,11 @@ static const unsigned char *given_entry(const struct object *obj, unsigned i)
                                                  sym_entry(obj, i);
 }
 
-/* Find the symbol I of the object of S, which a relocation refers to.
-   Returns 0 if it has no address. */
-static int find_target(const struct insec *s, unsigned i, struct target *t)
+/* Find the symbol that the relocation REL of S refers to.  Returns 0 if it has no
+   address. */
+static int find_target(const struct insec *s, size_t rel, struct target *t)
 {
+    unsigned i = get_le32(s->rel + rel * REL_SIZE + 4) >> 8;
     const struct object *obj = s->obj;
     struct symbol *y;
     const unsigned char *p;
@@ -89,12 +96,18 @@ static int find_target(const struct insec *s, unsigned i, struct target *t)
             opt.relocatable)
             return 1;
         if (!opt.warn_once)
-            error("Reference to undefined symbol %s in file %s", y->name, FILE_NAME(obj));
+            error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s", y->name,
+                     FILE_NAME(obj));
         else if (!y->reported)
-            error("Reference to undefined symbol %s in file %s (total of %u references)",
-                  y->name, FILE_NAME(obj), y->references);
-        else
+            error_at(rel_place(s, rel), 0,
+                     "Reference to undefined symbol %s in file %s (total of %u references)",
+                     y->name, FILE_NAME(obj), y->references);
+        else {
+            /* Those after the first are at 0. */
+            t->v = t->place = 0;
+            t->cut = NULL;
             return 1;
+        }
         y->reported = 1;
         return 0;
     }
@@ -102,19 +115,18 @@ static int find_target(const struct insec *s, unsigned i, struct target *t)
     shndx = get_le16(p + 14);
     is_section = (p[12] & 15) == STT_SECTION;
     if (!is_section && p[12] >> 4 != STB_LOCAL) {
-        error("Reference to undefined symbol %s in file %s", object_string(obj, get_le32(p)),
-              FILE_NAME(obj));
+        error_at(rel_place(s, rel), 39, "Reference to undefined symbol %s in file %s",
+                 object_string(obj, get_le32(p)), FILE_NAME(obj));
         return 0;
     }
     if (is_section && shndx < obj->nsecs && !obj->secs[shndx]) {
         t->name = object_section_name(obj, shndx);
-        t->v = 0;
-        t->gp = opt.relocatable ? 0 : obj->gp;
+        t->v = t->gp = 0;
         t->lost = 1;
         return 1;
     }
     if (shndx >= obj->nsecs || !obj->secs[shndx]) {
-        error("Reference to undefined section number 0x%x in file %s", shndx, FILE_NAME(obj));
+        error(49, "Reference to undefined section number 0x%x in file %s", shndx, FILE_NAME(obj));
         return 0;
     }
     t->name = is_section ? obj->secs[shndx]->name : object_string(obj, get_le32(p));
@@ -217,7 +229,8 @@ static uint32_t moved_addend(const struct work *k, const struct target *t, unsig
     return (unused_is_cut(obj, to) ? 0xffffffff : unused_moved(obj, to)) - t->value;
 }
 
-#define ERROR(...) error(__VA_ARGS__)
+#define ERROR(...) error_at(rel_place(s, i), 0, __VA_ARGS__)
+#define DETAIL(...) error_at(object_place(s->obj, NULL, 0), 0, __VA_ARGS__)
 
 /* The word W with the relocation I applied, whose type is TYPE. */
 static uint32_t apply(struct work *k, size_t i, uint32_t offset, unsigned type,
@@ -272,6 +285,9 @@ static uint32_t apply(struct work *k, size_t i, uint32_t offset, unsigned type,
         v += moved_addend(k, t, type, sign_extend(w)) + t->gp - gp;
         if (v + 0x8000 >= 0x10000) {
             ERROR("gp relative patch value out of range for symbol %s in file %s", t->name, file);
+            DETAIL("... gp set to 0x%08x\n", gp);
+            DETAIL("... address being referenced 0x%08x\n", t->v + t->gp + 2 * sign_extend(w));
+            DETAIL("... offset %d (0x%x)\n", (int)v, v);
             break;
         }
         return (w & 0xffff0000) | (v & 0xffff);
@@ -312,16 +328,15 @@ void relocate(struct insec *s, unsigned char *p)
         uint32_t info = get_le32(s->rel + i * REL_SIZE + 4);
         uint32_t place = s->is_cut ? unused_moved(s->obj, offset) : offset;
         struct target t = {0};
-        /* One at -1 is none unless leaving out functions has moved it. */
         int found;
         while (i == s->ends[table]) {
             k.first = i;
             table++;
         }
         k.end = s->ends[table];
-        found = place != 0xffffffff &&
-                !(s->flags & SHF_EXECINSTR && unused_is_cut(s->obj, offset)) &&
-                find_target(s, info >> 8, &t);
+        found = !(s->flags & SHF_EXECINSTR && unused_is_cut(s->obj, offset)) &&
+                find_target(s, i, &t);
+        /* One at -1 changes nothing. */
         if (found)
             write_word(s, p, offset,
                        apply(&k, i, place, info & 0xff, &t, read_word(s, p, offset)));

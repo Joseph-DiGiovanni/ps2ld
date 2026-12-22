@@ -1,3 +1,4 @@
 status 0
-<Default Script>(15) : Error : No corresponding LO patch for HI patch 1 in file 0.o
-<Default Script>(15) : Error : No corresponding LO patch for HI patch 2 in file 0.o
+ps2ld 2.3.7.513 @ ps2ld
+x.c(1) : error: No corresponding LO patch for HI patch 1 in file 0.o
+x.c(1) : error: No corresponding LO patch for HI patch 2 in file 0.o

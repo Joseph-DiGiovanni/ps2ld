@@ -176,6 +176,12 @@ static int has_stamp(const unsigned char *h)
     return get_le16(h) == MAGIC && get_le16(h + 2) == ASSEMBLER_STAMP;
 }
 
+/* Whether the section of OBJ, which has been read, has a header. */
+static int has_magic(const struct object *obj)
+{
+    return get_le16(obj->mdebug_all) == MAGIC;
+}
+
 static unsigned section_class(const char *name)
 {
     size_t i;
@@ -306,6 +312,62 @@ static const struct insec *symbol_section(const struct object *obj, unsigned st,
     return st == ST_LABEL ? last : NULL;
 }
 
+#define CORRUPT "Debug information is currupt"
+#define NO_CLASS "Storage class not found\n"
+
+void mdebug_place(struct object *obj, const struct insec *sec, uint32_t offset,
+                 struct place *at)
+{
+    uint32_t nfiles, n, i, k;
+    unsigned char f_room[MAX_ENTRY], p_room[MAX_ENTRY];
+    struct view v;
+    const unsigned char *f;
+    const struct place before = msg_place;
+    if (!obj->mdebug_index || !obj->mdebug_named)
+        return;
+    msg_place = *at;
+    mdebug_read(obj);
+    msg_place = before;
+    if (!has_magic(obj)) {
+        error_at(*at, 0, "Could not read debug information as magic number is incorrect\n");
+        return;
+    }
+    v = view_of(obj);
+    nfiles = count_files(&v);
+    if (!nfiles)
+        return;
+    f = entry(&v, &fdr_table, 0, f_room);
+    at->file = string_at(&v, get_le32(f + FDR_ISS_BASE) + get_le32(f + FDR_RSS));
+    at->line = 1;
+    if (sec && !has_class(sec))
+        warning_at(*at, 2004, NO_CLASS);
+    if (!sec || !has_class(sec))
+        return;
+    /* Of each file as many symbols are looked at as the first one has. */
+    n = get_le32(f + FDR_CSYM);
+    if (!n)
+        return;
+    /* The last one that is not behind it, whatever section it is in. */
+    for (i = first_entry(&v, &fdr_table, 0); i < nfiles; i++) {
+        uint32_t base;
+        if (is_outside(&v, &fdr_table, i))
+            break;
+        f = entry(&v, &fdr_table, i, f_room);
+        base = get_le32(f + FDR_ISYM_BASE);
+        for (k = first_entry(&v, &sym_table, base) - base; k < n; k++) {
+            const unsigned char *p = entry(&v, &sym_table, base + k, p_room);
+            uint32_t bits = get_le32(p + 8), index = bits >> 12;
+            if (is_outside(&v, &sym_table, base + k))
+                break;
+            if ((bits & 0x7ff) == (ST_LABEL | input_class(sec) << 6) && index != INDEX_NIL &&
+                !IS_STAB(index) && get_le32(p + 4) <= offset) {
+                at->line = (int)index;
+                at->file = string_at(&v, get_le32(f + FDR_ISS_BASE) + get_le32(f + FDR_RSS));
+            }
+        }
+    }
+}
+
 /* The address of the place OFFSET of S, which is for code if CODE.  One of code that is
    left out or -1 is at -1. */
 static uint32_t place_value(const struct insec *s, uint32_t offset, int code)
@@ -337,7 +399,7 @@ static uint32_t part_size(const struct table *t, uint32_t n)
     if (size > WRAPPED_PART)
         return 0;
     if (size > MAX_PART)
-        fatal("Debug information is currupt");
+        fatal(0, CORRUPT);
     return size;
 }
 
@@ -374,7 +436,7 @@ static void add_syms(struct object *obj, const unsigned char *f, uint32_t text)
         const char *name = string_at(&input, iss_base + iss);
         const struct insec *s;
         if (iss > get_le32(input.header + ss_table.count))
-            fatal("Debug information is currupt");
+            fatal(0, CORRUPT);
         s = symbol_section(obj, st, &sc, index, name, last);
         if (s)
             last = s;
@@ -819,7 +881,7 @@ void mdebug_merge(struct object *obj)
         take_input(obj);
         n = count_files(&input);
         if (n > MAX_PART / fdr_table.size)
-            fatal("Debug information is currupt");
+            fatal(0, CORRUPT);
         for (k = 0; k < n; k++)
             add_file(obj, k);
     }
