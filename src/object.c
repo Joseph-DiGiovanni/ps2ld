@@ -380,6 +380,19 @@ static struct insec *new_section(struct object *obj, unsigned i, uint32_t type, 
     return s;
 }
 
+/* Whether NAME is a section of which only the first is linked and there has
+   been one. */
+static int is_repeated(const char *name)
+{
+    static struct strings once;
+    if (strncmp(name, ".gnu.linkonce", 13))
+        return 0;
+    if (strings_has(&once, name))
+        return 1;
+    strings_put(&once, name);
+    return 0;
+}
+
 static void add_section(struct object *obj, unsigned i, const unsigned char *sh, const char *name)
 {
     struct insec *s;
@@ -388,6 +401,8 @@ static void add_section(struct object *obj, unsigned i, const unsigned char *sh,
     int is_linked = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_DVP_OVERLAY_TABLE ||
                     type == SHT_DVP_OVERLAY || type == SHT_MIPS_REGINFO;
     if (!is_linked && strcmp(name, ".stab"))
+        return;
+    if (is_repeated(name))
         return;
     s = new_section(obj, i, type, get_le32(sh + 8) & SHF_KNOWN);
     /* Stabs of any type are merged if there are any that are linked. */

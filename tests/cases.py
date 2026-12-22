@@ -475,6 +475,9 @@ CASES = [
     ('noload-phdrs', [ALL], "PHDRS { a PT_LOAD; b PT_LOAD; }\n"
      "SECTIONS {\n  .text 0x1000 : { *(.text) } :a\n"
      "  .no (NOLOAD) : { *(.sdata) }\n  .data : { *(.data) } :b\n  .out : { *(.bss) } :NONE\n}\n", []),
+    ('linkonce', [one(Sec('.gnu.linkonce.t.f', 't', bytes(8)), syms=[('f', '.gnu.linkonce.t.f', 0,
+                                                                      8, 2, 2)])] * 2,
+     script('.f : { *(.gnu.linkonce.t.*) }'), []),
     ('strip-uncounted', [procedures(DEBUG, 0xffff, 1), one(DATA)], script(''),
      ['-strip-unused', '-e', '_start', '-noinhibit-exec']),
     ('strip-shared-tables', [shared_tables(DEBUG)], script('.data : { *(.data) }'),
